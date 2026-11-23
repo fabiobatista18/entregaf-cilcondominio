@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "condominio": {
+      "title": "Condominio",
+      "description": "Dados do condomínio residencial cadastrado no sistema",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nome": { "type": "string", "maxLength": 150 },
+        "endereco": { "type": "string", "maxLength": 250 },
+        "possuiBlocos": { "type": "boolean" },
+        "notifyMode": { "type": "string", "enum": ["TODOS", "PRINCIPAL"] },
+        "criadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "nome"]
+    },
+    "usuario": {
+      "title": "Usuario",
+      "description": "Usuários do condomínio: Administrador/Síndico, Porteiro ou Morador",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "nome": { "type": "string", "maxLength": 150 },
+        "email": { "type": "string", "maxLength": 150 },
+        "telefone": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["ADMIN", "PORTEIRO", "MORADOR"] },
+        "condominiumId": { "type": "string", "maxLength": 128 },
+        "blocoId": { "type": "string", "maxLength": 128 },
+        "apartamentoId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ATIVO", "INATIVO"] },
+        "isPrincipal": { "type": "boolean" },
+        "criadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "nome", "email", "role", "condominiumId", "status"]
+    },
+    "bloco": {
+      "title": "Bloco",
+      "description": "Bloco ou torre do condomínio",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "condominiumId": { "type": "string", "maxLength": 128 },
+        "nome": { "type": "string", "maxLength": 60 }
+      },
+      "required": ["id", "condominiumId", "nome"]
+    },
+    "apartamento": {
+      "title": "Apartamento",
+      "description": "Unidade habitacional vinculada ao condomínio",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "condominiumId": { "type": "string", "maxLength": 128 },
+        "blocoId": { "type": "string", "maxLength": 128 },
+        "blocoNome": { "type": "string", "maxLength": 60 },
+        "numero": { "type": "string", "maxLength": 20 },
+        "andar": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["id", "condominiumId", "numero"]
+    },
+    "entrega": {
+      "title": "Entrega",
+      "description": "Registro de encomenda que chegou na portaria para um apartamento",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "condominiumId": { "type": "string", "maxLength": 128 },
+        "blocoId": { "type": "string", "maxLength": 128 },
+        "blocoNome": { "type": "string", "maxLength": 60 },
+        "apartamentoId": { "type": "string", "maxLength": 128 },
+        "apartamentoNumero": { "type": "string", "maxLength": 20 },
+        "moradorPrincipalNome": { "type": "string", "maxLength": 150 },
+        "registradoPorId": { "type": "string", "maxLength": 128 },
+        "registradoPorNome": { "type": "string", "maxLength": 150 },
+        "tipoEntrega": { "type": "string", "maxLength": 100 },
+        "empresaEntrega": { "type": "string", "maxLength": 100 },
+        "fotoUrl": { "type": "string" },
+        "dataChegada": { "type": "string", "maxLength": 20 },
+        "horaChegada": { "type": "string", "maxLength": 10 },
+        "timestampChegada": { "type": "number" },
+        "status": { "type": "string", "enum": ["AGUARDANDO_RETIRADA", "RETIRADA", "CANCELADA"] },
+        "dataRetirada": { "type": "string", "maxLength": 20 },
+        "horaRetirada": { "type": "string", "maxLength": 10 },
+        "timestampRetirada": { "type": "number" },
+        "retiradoPorId": { "type": "string", "maxLength": 128 },
+        "retiradoPorNome": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["id", "condominiumId", "apartamentoId", "empresaEntrega", "status", "timestampChegada"]
+    },
+    "notificacao": {
+      "title": "Notificacao",
+      "description": "Histórico de notificações push enviadas aos moradores",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "entregaId": { "type": "string", "maxLength": 128 },
+        "moradorId": { "type": "string", "maxLength": 128 },
+        "condominiumId": { "type": "string", "maxLength": 128 },
+        "titulo": { "type": "string", "maxLength": 150 },
+        "corpo": { "type": "string", "maxLength": 500 },
+        "dataHora": { "type": "string", "maxLength": 30 },
+        "timestamp": { "type": "number" },
+        "lida": { "type": "boolean" },
+        "apartamentoNumero": { "type": "string", "maxLength": 20 },
+        "empresaEntrega": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "entregaId", "moradorId", "condominiumId", "titulo"]
+    }
+  },
+  "firestore": {
+    "/condominios/{condominioId}": {
+      "schema": "condominio",
+      "description": "Coleção com dados do condomínio"
+    },
+    "/usuarios/{usuarioId}": {
+      "schema": "usuario",
+      "description": "Perfis de usuários com controle de acesso por condomínio"
+    },
+    "/blocos/{blocoId}": {
+      "schema": "bloco",
+      "description": "Blocos do condomínio"
+    },
+    "/apartamentos/{apartamentoId}": {
+      "schema": "apartamento",
+      "description": "Unidades e apartamentos do condomínio"
+    },
+    "/entregas/{entregaId}": {
+      "schema": "entrega",
+      "description": "Entregas registradas na portaria"
+    },
+    "/notificacoes/{notificacaoId}": {
+      "schema": "notificacao",
+      "description": "Notificações push enviadas aos moradores"
+    }
+  }
+}

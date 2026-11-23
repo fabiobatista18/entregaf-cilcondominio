@@ -1,0 +1,339 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  Building2, 
+  Shield, 
+  User as UserIcon, 
+  LogOut, 
+  Sparkles, 
+  Package, 
+  Clock, 
+  CheckCircle2, 
+  X, 
+  Info,
+  ChevronRight
+} from 'lucide-react';
+import { User, UserRole, Entrega, Condominio } from './types';
+import { getCurrentUser, logout, getEntregas, getApartamentos, getCondominio } from './services/firebase';
+import { PortariaView } from './components/PortariaView';
+import { MoradorView } from './components/MoradorView';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AuthPage } from './components/AuthPage';
+import { PushNotificationToast } from './components/PushNotificationToast';
+
+export default function App() {
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [condominio, setCondominio] = useState<Condominio | null>(null);
+  const [isAuthChecking, setIsAuthChecking] = useState(true);
+  const [openedDelivery, setOpenedDelivery] = useState<Entrega | null>(null);
+  const [showInfoModal, setShowInfoModal] = useState(false);
+  const [moradorAptoDesc, setMoradorAptoDesc] = useState<string>('');
+
+  // Carregar usuário salvo e dados do condomínio
+  useEffect(() => {
+    const user = getCurrentUser();
+    setCurrentUser(user);
+    getCondominio().then(setCondominio);
+    setIsAuthChecking(false);
+
+    const handleStorageUpdate = () => {
+      const u = getCurrentUser();
+      setCurrentUser(u);
+      getCondominio().then(setCondominio);
+    };
+    const handleCondoUpdate = (e: any) => {
+      if (e?.detail) setCondominio(e.detail);
+      else getCondominio().then(setCondominio);
+    };
+    window.addEventListener('storage-updated', handleStorageUpdate);
+    window.addEventListener('condominio-updated', handleCondoUpdate);
+    return () => {
+      window.removeEventListener('storage-updated', handleStorageUpdate);
+      window.removeEventListener('condominio-updated', handleCondoUpdate);
+    };
+  }, []);
+
+  // Obter detalhes da unidade do morador logado para identificação segura
+  useEffect(() => {
+    if (currentUser?.role === 'MORADOR' && currentUser.apartamentoId) {
+      getApartamentos().then((aptos) => {
+        const found = aptos.find((a) => a.id === currentUser.apartamentoId);
+        if (found) {
+          setMoradorAptoDesc(`Apto ${found.numero}${found.blocoNome ? ` (${found.blocoNome})` : ''}`);
+        }
+      });
+    } else {
+      setMoradorAptoDesc('');
+    }
+  }, [currentUser]);
+
+  const handleLogout = () => {
+    logout();
+    setCurrentUser(null);
+  };
+
+  // Abrir entrega ao clicar na notificação push ou na lista
+  const handleOpenDeliveryById = async (entregaId: string) => {
+    const entregas = await getEntregas();
+    const found = entregas.find((e) => e.id === entregaId);
+    if (found) {
+      setOpenedDelivery(found);
+    }
+  };
+
+  if (isAuthChecking) {
+    return (
+      <div className="min-h-screen bg-neutral-900 flex items-center justify-center text-white">
+        <div className="w-8 h-8 border-3 border-blue-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // Se não estiver logado, exibe tela de login e cadastro com suporte aos 3 perfis
+  if (!currentUser) {
+    return <AuthPage onLoginSuccess={(user) => setCurrentUser(user)} />;
+  }
+
+  const roleBadgeStyle = {
+    PORTEIRO: 'bg-blue-600 text-white',
+    MORADOR: 'bg-emerald-600 text-white',
+    ADMIN: 'bg-purple-600 text-white',
+  }[currentUser.role];
+
+  const roleLabel = {
+    PORTEIRO: 'Portaria',
+    MORADOR: 'Morador',
+    ADMIN: 'Síndico',
+  }[currentUser.role];
+
+  return (
+    <div className="min-h-screen bg-neutral-100 flex flex-col font-sans">
+      {/* Toast de Notificação Push Realista no Topo */}
+      <PushNotificationToast
+        onOpenDelivery={handleOpenDeliveryById}
+        currentUserId={currentUser.id}
+      />
+
+      {/* Barra Superior: Exibe EXCLUSIVAMENTE o usuário logado e sua sessão restrita */}
+      <nav className="bg-neutral-950 text-white px-3 sm:px-4 py-2.5 text-xs flex items-center justify-between gap-3 border-b border-neutral-800 z-40">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {/* Marca / Identidade do Condomínio */}
+          <div className="flex items-center gap-2 pr-2 border-r border-neutral-800">
+            {condominio?.logoUrl ? (
+              <img
+                src={condominio.logoUrl}
+                alt={condominio.nome || 'Logo'}
+                className="w-6 h-6 rounded-md object-cover border border-neutral-700 bg-white shrink-0"
+              />
+            ) : (
+              <div className="w-6 h-6 rounded-md bg-blue-600/30 border border-blue-500/40 flex items-center justify-center shrink-0">
+                <Building2 className="w-3.5 h-3.5 text-blue-400" />
+              </div>
+            )}
+            <span className="hidden md:inline font-bold text-neutral-300 text-xs truncate max-w-[150px]">
+              {condominio?.nome || 'Condomínio'}
+            </span>
+          </div>
+
+          {/* Identificação única e exclusiva de quem fez o login */}
+          <div className="flex items-center gap-2 bg-neutral-900 px-3 py-1.5 rounded-xl border border-neutral-800">
+            <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0 ${roleBadgeStyle}`}>
+              {currentUser.role === 'PORTEIRO' && <Shield className="w-3 h-3" />}
+              {currentUser.role === 'MORADOR' && <UserIcon className="w-3 h-3" />}
+              {currentUser.role === 'ADMIN' && <Building2 className="w-3 h-3" />}
+              {roleLabel}
+            </span>
+
+            <span className="font-bold text-neutral-100 truncate text-xs sm:text-sm">
+              {currentUser.nome}
+            </span>
+
+            {/* Informações complementares da unidade ou do cargo do usuário logado */}
+            {currentUser.role === 'MORADOR' && moradorAptoDesc && (
+              <span className="hidden sm:inline text-neutral-400 font-medium text-xs border-l border-neutral-700 pl-2">
+                {moradorAptoDesc}
+              </span>
+            )}
+
+            {currentUser.role === 'PORTEIRO' && currentUser.turno && (
+              <span className="hidden sm:inline text-neutral-400 font-medium text-xs border-l border-neutral-700 pl-2">
+                Turno: {currentUser.turno}
+              </span>
+            )}
+
+            {currentUser.role === 'ADMIN' && (
+              <span className="hidden sm:inline text-neutral-400 font-medium text-xs border-l border-neutral-700 pl-2">
+                Painel Administrativo
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Botão para Encerrar Sessão com Segurança */}
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-3 py-1.5 text-neutral-300 hover:text-white font-semibold rounded-xl flex items-center gap-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 transition-colors cursor-pointer"
+            title="Encerrar sessão com segurança"
+          >
+            <LogOut className="w-3.5 h-3.5 text-rose-400" />
+            <span className="text-xs">Sair da Conta</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowInfoModal(true)}
+            className="p-1.5 text-neutral-400 hover:text-blue-400 rounded-lg hover:bg-neutral-800 transition-colors cursor-pointer"
+            title="Instruções de uso do aplicativo"
+          >
+            <Info className="w-4 h-4" />
+          </button>
+        </div>
+      </nav>
+
+      {/* Renderização Condicional da Tela Baseada no Perfil */}
+      <div className="flex-1">
+        {currentUser.role === 'PORTEIRO' && (
+          <PortariaView
+            currentUser={currentUser}
+            onOpenDeliveryDetail={(del) => setOpenedDelivery(del)}
+          />
+        )}
+
+        {currentUser.role === 'MORADOR' && (
+          <MoradorView
+            currentUser={currentUser}
+            initialSelectedDeliveryId={openedDelivery?.id}
+          />
+        )}
+
+        {currentUser.role === 'ADMIN' && (
+          <AdminDashboard currentUser={currentUser} />
+        )}
+      </div>
+
+      {/* Modal de Detalhes da Encomenda Aberta Globalmente */}
+      {openedDelivery && currentUser.role !== 'MORADOR' && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-neutral-900 text-base flex items-center gap-2">
+                <Package className="w-5 h-5 text-blue-600" />
+                {openedDelivery.empresaEntrega}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOpenedDelivery(null)}
+                className="p-1 text-neutral-400 hover:text-neutral-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative rounded-2xl overflow-hidden aspect-4/3 bg-neutral-900 border border-neutral-200">
+              <img
+                src={openedDelivery.fotoUrl}
+                alt="Foto da encomenda"
+                className="w-full h-full object-cover"
+              />
+            </div>
+
+            <div className="space-y-2 text-xs text-neutral-700 bg-neutral-50 p-3.5 rounded-2xl border border-neutral-200">
+              <div className="flex justify-between">
+                <span className="text-neutral-500">Apartamento:</span>
+                <strong>
+                  {openedDelivery.blocoNome ? `${openedDelivery.blocoNome} - ` : ''}
+                  Apto {openedDelivery.apartamentoNumero}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-500">Morador:</span>
+                <strong>{openedDelivery.moradorPrincipalNome}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-500">Horário de Chegada:</span>
+                <span>{openedDelivery.dataChegada} às {openedDelivery.horaChegada}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-neutral-500">Registrado por:</span>
+                <span>{openedDelivery.registradoPorNome}</span>
+              </div>
+              <div className="flex justify-between items-center pt-2 border-t border-neutral-200">
+                <span className="text-neutral-500">Status:</span>
+                <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                  openedDelivery.status === 'AGUARDANDO_RETIRADA'
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-emerald-100 text-emerald-900'
+                }`}>
+                  {openedDelivery.status === 'AGUARDANDO_RETIRADA' ? 'Aguardando Retirada' : 'Retirada'}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOpenedDelivery(null)}
+              className="w-full py-3 bg-neutral-900 text-white rounded-xl text-xs font-bold hover:bg-neutral-800"
+            >
+              Fechar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Informativo com Guia Completo e Arquitetura */}
+      {showInfoModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+              <div className="flex items-center gap-2 text-blue-600 font-bold">
+                <Building2 className="w-5 h-5" />
+                <span>Entrega Fácil Condomínio</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInfoModal(false)}
+                className="p-1 text-neutral-400 hover:text-neutral-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-neutral-700 space-y-3 leading-relaxed">
+              <h4 className="font-bold text-sm text-neutral-900">Como Funciona o Fluxo:</h4>
+              <ol className="list-decimal list-inside space-y-1.5 pl-1">
+                <li>
+                  <strong>Porteiro:</strong> Clica em <em>"+ NOVA ENTREGA"</em>, escolhe o Bloco e Apartamento (o nome do morador aparece na hora), escolhe a transportadora (Mercado Livre, Shopee, etc.), tira ou faz upload da foto e clica em <em>"CONFIRMAR ENTREGA"</em>.
+                </li>
+                <li>
+                  <strong>Push Automático:</strong> Um aviso push realista aparece imediatamente no topo da tela informando que a encomenda está na portaria.
+                </li>
+                <li>
+                  <strong>Morador:</strong> Clica em <em>"Morador"</em> na barra superior ou na notificação, visualiza a foto e clica em <em>"CONFIRMAR RETIRADA"</em> quando descer na portaria.
+                </li>
+                <li>
+                  <strong>Síndico / Admin:</strong> Tem visão completa de gráficos, métricas, blocos, apartamentos, moradores e histórico.
+                </li>
+              </ol>
+
+              <h4 className="font-bold text-sm text-neutral-900 pt-2 border-t border-neutral-100">
+                Arquitetura e Firebase:
+              </h4>
+              <p>
+                O app foi arquitetado com modelo multi-inquilino (<code>condominiumId</code>), regras de segurança <code>firestore.rules</code> e <code>storage.rules</code> rigorosas, e Cloud Function (<code>/functions/index.js</code>) para disparo de notificações push (FCM / Expo Push Notifications).
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInfoModal(false)}
+              className="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 shadow-md"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,63 @@
+{
+  "expo": {
+    "name": "Entrega Fácil Condomínio",
+    "slug": "entrega-facil-condominio",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#2563eb"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.condominio.entregafacil",
+      "infoPlist": {
+        "NSCameraUsageDescription": "O aplicativo necessita de acesso à câmera para fotografar as encomendas recebidas na portaria.",
+        "NSPhotoLibraryUsageDescription": "O aplicativo necessita de acesso à galeria para anexar fotos de encomendas."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#2563eb"
+      },
+      "package": "com.condominio.entregafacil",
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE",
+        "NOTIFICATIONS"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permitir acesso à câmera para fotografar encomendas na portaria."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#2563eb"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "entrega-facil-condominio-app"
+      }
+    }
+  }
+}

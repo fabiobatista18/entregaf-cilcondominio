@@ -1,0 +1,102 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function isSameTenant(condominiumId) {
+      return isSignedIn() && getUserData().condominiumId == condominiumId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getUserData().role == 'ADMIN';
+    }
+
+    function isPorteiro() {
+      return isSignedIn() && (getUserData().role == 'PORTEIRO' || getUserData().role == 'ADMIN');
+    }
+
+    function isResidentOfApartment(apartamentoId) {
+      return isSignedIn() && getUserData().apartamentoId == apartamentoId;
+    }
+
+    // Coleção Condomínios
+    match /condominios/{condominioId} {
+      allow read: if isSignedIn() && isSameTenant(condominioId);
+      allow write: if isAdmin() && isSameTenant(condominioId);
+    }
+
+    // Coleção Usuários (Perfis de Moradores, Porteiros e Síndicos)
+    match /usuarios/{usuarioId} {
+      allow get: if isSignedIn() && (request.auth.uid == usuarioId || isAdmin() || isPorteiro());
+      allow list: if isSignedIn() && (isAdmin() || isPorteiro());
+      allow create, update: if isAdmin() || (isSignedIn() && request.auth.uid == usuarioId);
+      allow delete: if isAdmin();
+    }
+
+    // Coleção Blocos
+    match /blocos/{blocoId} {
+      allow read: if isSignedIn() && isSameTenant(resource.data.condominiumId);
+      allow write: if isAdmin();
+    }
+
+    // Coleção Apartamentos
+    match /apartamentos/{apartamentoId} {
+      allow read: if isSignedIn() && isSameTenant(resource.data.condominiumId);
+      allow write: if isAdmin();
+    }
+
+    // Coleção Entregas
+    match /entregas/{entregaId} {
+      // Leitura: Administrador do condomínio, Porteiro do condomínio, ou o morador daquele apartamento específico
+      allow read: if isSignedIn() && isSameTenant(resource.data.condominiumId) && (
+        isAdmin() ||
+        isPorteiro() ||
+        isResidentOfApartment(resource.data.apartamentoId)
+      );
+
+      // Criação: Somente porteiros ou administradores do mesmo condomínio
+      allow create: if isSignedIn() && isSameTenant(request.resource.data.condominiumId) && (isPorteiro() || isAdmin());
+
+      // Atualização:
+      // - Porteiros/Admins podem atualizar status, marcar retirada ou cancelar
+      // - Moradores do respectivo apartamento podem confirmar retirada da sua própria encomenda
+      allow update: if isSignedIn() && isSameTenant(resource.data.condominiumId) && (
+        isAdmin() ||
+        isPorteiro() ||
+        (
+          isResidentOfApartment(resource.data.apartamentoId) &&
+          request.resource.data.status == 'RETIRADA' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'dataRetirada', 'horaRetirada', 'timestampRetirada', 'retiradoPorId', 'retiradoPorNome'])
+        )
+      );
+
+      // Cancelamento / Exclusão restrita a administradores
+      allow delete: if isAdmin() && isSameTenant(resource.data.condominiumId);
+    }
+
+    // Coleção Notificações
+    match /notificacoes/{notificacaoId} {
+      allow read: if isSignedIn() && (
+        resource.data.moradorId == request.auth.uid ||
+        isAdmin() ||
+        isPorteiro()
+      );
+      allow create: if isSignedIn() && (isPorteiro() || isAdmin());
+      allow update: if isSignedIn() && resource.data.moradorId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+  }
+}

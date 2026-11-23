@@ -1,0 +1,7 @@
+{
+  "name": "Entrega Fácil Condomínio",
+  "description": "Aplicativo para gerenciamento ágil de entregas e encomendas em condomínios residenciais com notificação para moradores e controle de portaria.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
