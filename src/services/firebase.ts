@@ -16,6 +16,26 @@ import {
 import { getAuth } from 'firebase/auth';
 import { getStorage, ref, uploadString, getDownloadURL } from 'firebase/storage';
 import { User, UserRole, Condominio, Bloco, Apartamento, Entrega, PushNotification, AuditLog, Motorista, RegistroMotorista } from '../types';
+import {
+  supabase,
+  isSupabaseConfigured,
+  mapCondominioFromDb,
+  mapCondominioToDb,
+  mapBlocoFromDb,
+  mapBlocoToDb,
+  mapApartamentoFromDb,
+  mapApartamentoToDb,
+  mapUsuarioFromDb,
+  mapUsuarioToDb,
+  mapEntregaFromDb,
+  mapEntregaToDb,
+  mapNotificacaoFromDb,
+  mapNotificacaoToDb,
+  mapMotoristaFromDb,
+  mapMotoristaToDb,
+  mapRegistroMotoristaFromDb,
+  mapRegistroMotoristaToDb,
+} from './supabase';
 
 // Detect environment variables for Firebase
 const env = (import.meta as unknown as { env?: Record<string, string> }).env || {};
@@ -323,6 +343,25 @@ export async function compressImageBase64(base64DataUrl: string, maxWidth = 900,
 
 export async function getCondominio(): Promise<Condominio> {
   const local = getLocal<Condominio>(STORAGE_KEY_CONDO, INITIAL_CONDO);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('condominios')
+        .select('*')
+        .limit(1)
+        .maybeSingle();
+
+      if (!error && data) {
+        const remote = mapCondominioFromDb(data);
+        setLocal(STORAGE_KEY_CONDO, remote);
+        return remote;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar condomínio no Supabase:', err);
+    }
+  }
+
   if (isFirebaseConfigured() && db) {
     try {
       const docSnap = await getDoc(doc(db, 'condominio', local.id || 'condo_jardim_01'));
@@ -349,6 +388,17 @@ export async function updateCondominio(data: Partial<Condominio>): Promise<Condo
   };
   setLocal(STORAGE_KEY_CONDO, updated);
 
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase
+        .from('condominios')
+        .upsert(mapCondominioToDb(updated), { onConflict: 'id' });
+      if (error) console.warn('Erro ao atualizar condomínio no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao atualizar condomínio no Supabase:', err);
+    }
+  }
+
   if (isFirebaseConfigured() && db) {
     try {
       await setDoc(doc(db, 'condominio', updated.id || 'condo_jardim_01'), updated, { merge: true });
@@ -364,6 +414,18 @@ export async function updateCondominio(data: Partial<Condominio>): Promise<Condo
 }
 
 export async function getBlocos(): Promise<Bloco[]> {
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase.from('blocos').select('*').order('nome', { ascending: true });
+      if (!error && data && data.length > 0) {
+        const mapped = data.map(mapBlocoFromDb);
+        setLocal(STORAGE_KEY_BLOCOS, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar blocos no Supabase:', err);
+    }
+  }
   return getLocal<Bloco[]>(STORAGE_KEY_BLOCOS, INITIAL_BLOCOS);
 }
 
@@ -376,15 +438,46 @@ export async function addBloco(nome: string): Promise<Bloco> {
   };
   blocos.push(novo);
   setLocal(STORAGE_KEY_BLOCOS, blocos);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('blocos').upsert(mapBlocoToDb(novo), { onConflict: 'id' });
+      if (error) console.warn('Erro ao salvar bloco no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao salvar bloco no Supabase:', err);
+    }
+  }
+
   return novo;
 }
 
 export async function deleteBloco(id: string): Promise<void> {
   const blocos = await getBlocos();
   setLocal(STORAGE_KEY_BLOCOS, blocos.filter((b) => b.id !== id));
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('blocos').delete().eq('id', id);
+      if (error) console.warn('Erro ao excluir bloco no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao excluir bloco no Supabase:', err);
+    }
+  }
 }
 
 export async function getApartamentos(): Promise<Apartamento[]> {
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase.from('apartamentos').select('*').order('numero', { ascending: true });
+      if (!error && data && data.length > 0) {
+        const mapped = data.map(mapApartamentoFromDb);
+        setLocal(STORAGE_KEY_APTOS, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar apartamentos no Supabase:', err);
+    }
+  }
   return getLocal<Apartamento[]>(STORAGE_KEY_APTOS, INITIAL_APTOS);
 }
 
@@ -397,12 +490,31 @@ export async function addApartamento(data: Omit<Apartamento, 'id' | 'condominium
   };
   aptos.push(novo);
   setLocal(STORAGE_KEY_APTOS, aptos);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('apartamentos').upsert(mapApartamentoToDb(novo), { onConflict: 'id' });
+      if (error) console.warn('Erro ao salvar apartamento no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao salvar apartamento no Supabase:', err);
+    }
+  }
+
   return novo;
 }
 
 export async function deleteApartamento(id: string): Promise<void> {
   const aptos = await getApartamentos();
   setLocal(STORAGE_KEY_APTOS, aptos.filter((a) => a.id !== id));
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('apartamentos').delete().eq('id', id);
+      if (error) console.warn('Erro ao excluir apartamento no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao excluir apartamento no Supabase:', err);
+    }
+  }
 }
 
 // ============================================================================
@@ -410,6 +522,18 @@ export async function deleteApartamento(id: string): Promise<void> {
 // ============================================================================
 
 export async function getUsuarios(): Promise<User[]> {
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase.from('usuarios').select('*');
+      if (!error && data && data.length > 0) {
+        const mapped = data.map(mapUsuarioFromDb);
+        setLocal(STORAGE_KEY_USERS, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar usuários no Supabase:', err);
+    }
+  }
   return getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS);
 }
 
@@ -433,6 +557,16 @@ export async function addUsuario(data: Omit<User, 'id' | 'condominiumId' | 'cria
   };
   users.push(novo);
   setLocal(STORAGE_KEY_USERS, users);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('usuarios').upsert(mapUsuarioToDb(novo), { onConflict: 'id' });
+      if (error) console.warn('Erro ao salvar usuário no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao salvar usuário no Supabase:', err);
+    }
+  }
+
   return novo;
 }
 
@@ -442,6 +576,18 @@ export async function updateUsuario(id: string, data: Partial<User>): Promise<Us
   if (index === -1) throw new Error('Usuário não encontrado');
   users[index] = { ...users[index], ...data };
   setLocal(STORAGE_KEY_USERS, users);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase
+        .from('usuarios')
+        .upsert(mapUsuarioToDb(users[index]), { onConflict: 'id' });
+      if (error) console.warn('Erro ao atualizar usuário no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao atualizar usuário no Supabase:', err);
+    }
+  }
+
   return users[index];
 }
 
@@ -451,6 +597,19 @@ export async function toggleUsuarioStatus(id: string): Promise<User> {
   if (!user) throw new Error('Usuário não encontrado');
   user.status = user.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
   setLocal(STORAGE_KEY_USERS, users);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase
+        .from('usuarios')
+        .update({ status: user.status })
+        .eq('id', id);
+      if (error) console.warn('Erro ao alterar status no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao alterar status no Supabase:', err);
+    }
+  }
+
   return user;
 }
 
@@ -459,6 +618,23 @@ export async function toggleUsuarioStatus(id: string): Promise<User> {
 // ============================================================================
 
 export async function getEntregas(): Promise<Entrega[]> {
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('entregas')
+        .select('*')
+        .order('timestamp_chegada', { ascending: false });
+
+      if (!error && data) {
+        const mapped = data.map(mapEntregaFromDb);
+        setLocal(STORAGE_KEY_DELIVERIES, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar entregas no Supabase:', err);
+    }
+  }
+
   const list = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES);
   // Sort descending by timestamp
   return list.sort((a, b) => b.timestampChegada - a.timestampChegada);
@@ -468,8 +644,32 @@ export async function buscarEntregasRetiradasPorApartamento(apartamentoNumero: s
   const numLimpo = apartamentoNumero.trim();
   if (!numLimpo) return [];
 
-  const localList = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES);
   const resultadosMap = new Map<string, Entrega>();
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('entregas')
+        .select('*')
+        .eq('status', 'RETIRADA')
+        .ilike('apartamento_numero', numLimpo)
+        .order('timestamp_retirada', { ascending: false });
+
+      if (!error && data) {
+        data.forEach((row) => {
+          const item = mapEntregaFromDb(row);
+          resultadosMap.set(item.id, item);
+        });
+        return Array.from(resultadosMap.values()).sort(
+          (a, b) => (b.timestampRetirada || b.timestampChegada) - (a.timestampRetirada || a.timestampChegada)
+        );
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar entregas retiradas no Supabase:', err);
+    }
+  }
+
+  const localList = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES);
 
   localList.forEach((e) => {
     if (
@@ -559,6 +759,16 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
   entregas.unshift(novaEntrega);
   setLocal(STORAGE_KEY_DELIVERIES, entregas);
 
+  // Persiste no Supabase se configurado
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('entregas').upsert(mapEntregaToDb(novaEntrega), { onConflict: 'id' });
+      if (error) console.warn('Erro ao sincronizar entrega com Supabase:', error.message);
+    } catch (supErr) {
+      console.warn('Aviso ao sincronizar entrega com Supabase:', supErr);
+    }
+  }
+
   // Se Firebase estiver configurado no .env, tenta persistir no Firestore também
   if (isFirebaseConfigured() && db) {
     try {
@@ -570,7 +780,7 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
   }
 
   // Gera e despacha notificação push para os moradores do apartamento
-  input.moradorIds.forEach((mId) => {
+  for (const mId of input.moradorIds) {
     const notif: PushNotification = {
       id: `notif_${Date.now()}_${mId}`,
       entregaId: novaEntrega.id,
@@ -591,9 +801,17 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
     notifs.unshift(notif);
     setLocal(STORAGE_KEY_NOTIFS, notifs);
 
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        await supabase.from('notificacoes').upsert(mapNotificacaoToDb(notif), { onConflict: 'id' });
+      } catch (err) {
+        console.warn('Aviso ao salvar notificação no Supabase:', err);
+      }
+    }
+
     // Dispara alerta reativo em tempo real
     triggerPushEvent(notif);
-  });
+  }
 
   return novaEntrega;
 }
@@ -624,6 +842,26 @@ export async function confirmarRetirada(
 
   entregas[index] = updated;
   setLocal(STORAGE_KEY_DELIVERIES, entregas);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase
+        .from('entregas')
+        .update({
+          status: 'RETIRADA',
+          data_retirada: dataRetirada,
+          hora_retirada: horaRetirada,
+          timestamp_retirada: now.getTime(),
+          retirado_por_id: usuario.id,
+          retirado_por_nome: usuario.nome,
+          ...(assinaturaUrl ? { assinatura_url: assinaturaUrl } : {}),
+        })
+        .eq('id', entregaId);
+      if (error) console.warn('Erro ao atualizar retirada no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao atualizar retirada no Supabase:', err);
+    }
+  }
 
   if (isFirebaseConfigured() && db) {
     try {
@@ -657,6 +895,22 @@ export async function cancelarEntrega(entregaId: string, usuario: { id: string; 
 
   entregas[index] = updated;
   setLocal(STORAGE_KEY_DELIVERIES, entregas);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase
+        .from('entregas')
+        .update({
+          status: 'CANCELADA',
+          observacao: updated.observacao,
+        })
+        .eq('id', entregaId);
+      if (error) console.warn('Erro ao cancelar entrega no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao cancelar entrega no Supabase:', err);
+    }
+  }
+
   return updated;
 }
 
@@ -665,6 +919,23 @@ export async function cancelarEntrega(entregaId: string, usuario: { id: string; 
 // ============================================================================
 
 export async function getNotificacoes(moradorId?: string): Promise<PushNotification[]> {
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      let q = supabase.from('notificacoes').select('*').order('timestamp', { ascending: false });
+      if (moradorId) {
+        q = q.eq('morador_id', moradorId);
+      }
+      const { data, error } = await q;
+      if (!error && data) {
+        const mapped = data.map(mapNotificacaoFromDb);
+        if (!moradorId) setLocal(STORAGE_KEY_NOTIFS, mapped);
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar notificações no Supabase:', err);
+    }
+  }
+
   const list = getLocal<PushNotification[]>(STORAGE_KEY_NOTIFS, []);
   if (!moradorId) return list;
   return list.filter((n) => n.moradorId === moradorId);
@@ -676,6 +947,15 @@ export async function marcarNotificacaoLida(id: string): Promise<void> {
   if (index !== -1) {
     notifs[index].lida = true;
     setLocal(STORAGE_KEY_NOTIFS, notifs);
+  }
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('notificacoes').update({ lida: true }).eq('id', id);
+      if (error) console.warn('Erro ao marcar notificação como lida no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao marcar notificação como lida no Supabase:', err);
+    }
   }
 }
 
@@ -776,6 +1056,15 @@ export async function registerUser(data: RegisterData): Promise<User> {
   setLocal(STORAGE_KEY_USERS, users);
   setLocal(STORAGE_KEY_CURRENT_USER, newUser);
 
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error } = await supabase.from('usuarios').upsert(mapUsuarioToDb(newUser), { onConflict: 'id' });
+      if (error) console.warn('Erro ao salvar usuário no Supabase:', error.message);
+    } catch (err) {
+      console.warn('Erro ao salvar usuário no Supabase:', err);
+    }
+  }
+
   if (isFirebaseConfigured() && db) {
     try {
       await setDoc(doc(db, 'usuarios', newUser.id), newUser);
@@ -843,6 +1132,24 @@ export function normalizeDocumento(docStr: string): string {
 
 export async function getMotoristas(): Promise<Motorista[]> {
   let local = getLocal<Motorista[]>(STORAGE_KEY_MOTORISTAS, []);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('motoristas')
+        .select('*')
+        .order('ultima_entrega_timestamp', { ascending: false });
+
+      if (!error && data) {
+        const remote = data.map(mapMotoristaFromDb);
+        setLocal(STORAGE_KEY_MOTORISTAS, remote);
+        return remote;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar motoristas no Supabase:', err);
+    }
+  }
+
   if (isFirebaseConfigured() && db) {
     try {
       const snap = await getDocs(collection(db, 'motoristas'));
@@ -867,6 +1174,30 @@ export async function consultarMotoristaPorDocumento(documento: string): Promise
 
   const localList = getLocal<Motorista[]>(STORAGE_KEY_MOTORISTAS, []);
   const localFound = localList.find((m) => m.documentoNormalizado === norm);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('motoristas')
+        .select('*')
+        .eq('documento_normalizado', norm)
+        .maybeSingle();
+
+      if (!error && data) {
+        const remote = mapMotoristaFromDb(data);
+        const idx = localList.findIndex((m) => m.documentoNormalizado === norm);
+        if (idx >= 0) {
+          localList[idx] = remote;
+        } else {
+          localList.unshift(remote);
+        }
+        setLocal(STORAGE_KEY_MOTORISTAS, localList);
+        return remote;
+      }
+    } catch (err) {
+      console.warn('Erro ao consultar motorista no Supabase:', err);
+    }
+  }
 
   if (isFirebaseConfigured() && db) {
     try {
@@ -893,6 +1224,24 @@ export async function consultarMotoristaPorDocumento(documento: string): Promise
 
 export async function getRegistrosMotoristas(): Promise<RegistroMotorista[]> {
   let local = getLocal<RegistroMotorista[]>(STORAGE_KEY_MOTORISTAS_REGISTROS, []);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('motoristas_registros')
+        .select('*')
+        .order('timestamp', { ascending: false });
+
+      if (!error && data) {
+        const remote = data.map(mapRegistroMotoristaFromDb);
+        setLocal(STORAGE_KEY_MOTORISTAS_REGISTROS, remote);
+        return remote;
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar registros de motoristas no Supabase:', err);
+    }
+  }
+
   if (isFirebaseConfigured() && db) {
     try {
       const snap = await getDocs(collection(db, 'motoristas_registros'));
@@ -933,7 +1282,7 @@ export async function registrarEntregaMotorista(
   const nomeLimpo = input.nome.trim();
   const empresaLimpa = input.empresa.trim();
 
-  const motoristas = getLocal<Motorista[]>(STORAGE_KEY_MOTORISTAS, []);
+  const motoristas = await getMotoristas();
   const existingIdx = motoristas.findIndex((m) => m.documentoNormalizado === norm);
   const existing = existingIdx >= 0 ? motoristas[existingIdx] : null;
   const isRecorrente = Boolean(existing);
@@ -994,6 +1343,22 @@ export async function registrarEntregaMotorista(
   const registros = getLocal<RegistroMotorista[]>(STORAGE_KEY_MOTORISTAS_REGISTROS, []);
   registros.unshift(registro);
   setLocal(STORAGE_KEY_MOTORISTAS_REGISTROS, registros);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { error: motErr } = await supabase
+        .from('motoristas')
+        .upsert(mapMotoristaToDb(motorista), { onConflict: 'documento_normalizado' });
+      if (motErr) console.warn('Erro ao salvar motorista no Supabase:', motErr.message);
+
+      const { error: regErr } = await supabase
+        .from('motoristas_registros')
+        .upsert(mapRegistroMotoristaToDb(registro), { onConflict: 'id' });
+      if (regErr) console.warn('Erro ao salvar registro de motorista no Supabase:', regErr.message);
+    } catch (err) {
+      console.warn('Erro ao sincronizar motorista com Supabase:', err);
+    }
+  }
 
   if (isFirebaseConfigured() && db) {
     try {
