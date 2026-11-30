@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { BrowserMultiFormatOneDReader, BrowserMultiFormatReader } from '@zxing/browser';
+import { BarcodeFormat, DecodeHintType } from '@zxing/library';
 import {
   ScanBarcode,
   X,
@@ -16,9 +17,25 @@ import {
   Copy,
   Check,
   ExternalLink,
+  Flashlight,
+  ZoomIn,
+  Zap,
 } from 'lucide-react';
 import { Apartamento, Bloco, Condominio, User } from '../types';
 import { NovaEntregaInput, registrarNovaEntrega } from '../services/firebase';
+
+interface NativeDetectedBarcode {
+  rawValue: string;
+}
+
+interface NativeBarcodeDetector {
+  detect(source: ImageBitmapSource): Promise<NativeDetectedBarcode[]>;
+}
+
+interface NativeBarcodeDetectorConstructor {
+  new (options?: { formats?: string[] }): NativeBarcodeDetector;
+  getSupportedFormats?: () => Promise<string[]>;
+}
 
 interface BarcodeScannerModalProps {
   isOpen: boolean;
@@ -42,19 +59,38 @@ const EMPRESAS_RAPIDAS = [
   { name: 'Outra', icon: '🏷️' },
 ];
 
-const SUPPORTED_FORMATS = [
-  Html5QrcodeSupportedFormats.CODE_128,
-  Html5QrcodeSupportedFormats.CODE_39,
-  Html5QrcodeSupportedFormats.CODE_93,
-  Html5QrcodeSupportedFormats.EAN_13,
-  Html5QrcodeSupportedFormats.EAN_8,
-  Html5QrcodeSupportedFormats.ITF,
-  Html5QrcodeSupportedFormats.UPC_A,
-  Html5QrcodeSupportedFormats.UPC_E,
-  Html5QrcodeSupportedFormats.CODABAR,
-  Html5QrcodeSupportedFormats.QR_CODE,
-  Html5QrcodeSupportedFormats.DATA_MATRIX,
-  Html5QrcodeSupportedFormats.PDF_417,
+const NATIVE_TARGET_FORMATS = [
+  'code_128',
+  'code_39',
+  'code_93',
+  'ean_13',
+  'ean_8',
+  'itf',
+  'upc_a',
+  'upc_e',
+  'codabar',
+  'qr_code',
+  'data_matrix',
+  'pdf417',
+];
+
+const ZXING_1D_FORMATS = [
+  BarcodeFormat.CODE_128,
+  BarcodeFormat.CODE_39,
+  BarcodeFormat.CODE_93,
+  BarcodeFormat.EAN_13,
+  BarcodeFormat.EAN_8,
+  BarcodeFormat.ITF,
+  BarcodeFormat.UPC_A,
+  BarcodeFormat.UPC_E,
+  BarcodeFormat.CODABAR,
+];
+
+const ZXING_ALL_FORMATS = [
+  ...ZXING_1D_FORMATS,
+  BarcodeFormat.QR_CODE,
+  BarcodeFormat.DATA_MATRIX,
+  BarcodeFormat.PDF_417,
 ];
 
 function playScanBeep() {
@@ -238,6 +274,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isStartingCamera, setIsStartingCamera] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [zoomRange, setZoomRange] = useState<{ min: number; max: number } | null>(null);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [scanSuccessFlash, setScanSuccessFlash] = useState(false);
+  const [focusPulse, setFocusPulse] = useState(false);
 
   // Dados do código lido e envio
   const [manualCodeInput, setManualCodeInput] = useState('');
@@ -262,13 +304,42 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     whatsappMessage?: string;
   } | null>(null);
 
-  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const roiCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scanLoopTimerRef = useRef<number | null>(null);
+  const isScanningActiveRef = useRef(false);
+  const cameraSessionRef = useRef(0);
+  const torchOnRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const fileScannerElementId = 'portaria-barcode-file-reader';
-  const cameraElementId = 'portaria-barcode-camera-reader';
   const hasDetectedRef = useRef(false);
   const isAutoSavingRef = useRef(false);
   const manualTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Instâncias reutilizáveis dos leitores ZXing para zero latência entre quadros
+  const zxingReadersRef = useRef<{
+    oneD: BrowserMultiFormatOneDReader;
+    multi: BrowserMultiFormatReader;
+  } | null>(null);
+
+  const getZxingReaders = () => {
+    if (!zxingReadersRef.current) {
+      const hints1D = new Map<DecodeHintType, unknown>();
+      hints1D.set(DecodeHintType.POSSIBLE_FORMATS, ZXING_1D_FORMATS);
+      hints1D.set(DecodeHintType.TRY_HARDER, true);
+
+      const hintsMulti = new Map<DecodeHintType, unknown>();
+      hintsMulti.set(DecodeHintType.POSSIBLE_FORMATS, ZXING_ALL_FORMATS);
+      hintsMulti.set(DecodeHintType.TRY_HARDER, true);
+
+      zxingReadersRef.current = {
+        oneD: new BrowserMultiFormatOneDReader(hints1D),
+        multi: new BrowserMultiFormatReader(hintsMulti),
+      };
+    }
+    return zxingReadersRef.current;
+  };
 
   const clearTypingTimer = () => {
     if (manualTypingTimerRef.current) {
@@ -277,19 +348,103 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Parar câmera com segurança
+  // Parar câmera e loop de leitura com segurança
   const stopCamera = async () => {
-    const instance = scannerRef.current;
-    if (!instance) return;
-    try {
-      if (instance.isScanning) {
-        await instance.stop();
+    cameraSessionRef.current += 1;
+    isScanningActiveRef.current = false;
+    if (scanLoopTimerRef.current !== null) {
+      window.clearTimeout(scanLoopTimerRef.current);
+      scanLoopTimerRef.current = null;
+    }
+
+    const track = videoTrackRef.current;
+    if (track) {
+      try {
+        if (torchOnRef.current) {
+          await track.applyConstraints({
+            advanced: [{ torch: false } as MediaTrackConstraintSet],
+          });
+        }
+      } catch {
+        // Ignore torch reset errors
       }
-      instance.clear();
+      videoTrackRef.current = null;
+    }
+
+    const stream = streamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+      streamRef.current = null;
+    }
+
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+
+    torchOnRef.current = false;
+    setTorchOn(false);
+    setTorchSupported(false);
+    setZoomRange(null);
+    setZoomLevel(1);
+  };
+
+  // Alternar lanterna em ambientes com pouca luz
+  const toggleTorch = async () => {
+    const track = videoTrackRef.current;
+    if (!track || !torchSupported) return;
+    const nextTorch = !torchOnRef.current;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: nextTorch } as MediaTrackConstraintSet],
+      });
+      torchOnRef.current = nextTorch;
+      setTorchOn(nextTorch);
     } catch {
-      // Ignorar erros ao encerrar câmera já parada
-    } finally {
-      scannerRef.current = null;
+      // Alguns aparelhos bloqueiam lanterna durante foco
+    }
+  };
+
+  // Alternar zoom (1x -> 1.5x -> 2x) para códigos pequenos ou distantes
+  const cycleZoom = async () => {
+    const track = videoTrackRef.current;
+    if (!track || !zoomRange) return;
+    const candidates = [1, 1.5, 2].filter((z) => z >= zoomRange.min && z <= zoomRange.max);
+    if (candidates.length <= 1) return;
+    const currentIdx = candidates.findIndex((z) => Math.abs(z - zoomLevel) < 0.15);
+    const nextZoom = candidates[(currentIdx + 1) % candidates.length];
+    try {
+      await track.applyConstraints({
+        advanced: [{ zoom: nextZoom } as MediaTrackConstraintSet],
+      });
+      setZoomLevel(nextZoom);
+    } catch {
+      // Ignora caso o driver não aceite mudança dinâmica de zoom
+    }
+  };
+
+  // Toque na câmera para refocar rapidamente
+  const handleTapFocus = async () => {
+    const track = videoTrackRef.current;
+    setFocusPulse(true);
+    window.setTimeout(() => setFocusPulse(false), 550);
+    if (!track) return;
+    try {
+      const caps = (track.getCapabilities?.() || {}) as MediaTrackCapabilities & {
+        focusMode?: string[];
+      };
+      if (caps.focusMode?.includes('continuous')) {
+        await track.applyConstraints({
+          advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+        });
+      }
+    } catch {
+      // Silencioso caso não suporte focusMode programático
     }
   };
 
@@ -298,17 +453,21 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     const clean = rawCode.trim();
     if (!clean || hasDetectedRef.current) return;
     hasDetectedRef.current = true;
+    isScanningActiveRef.current = false;
 
+    setScanSuccessFlash(true);
     playScanBeep();
     if (navigator.vibrate) {
       try {
-        navigator.vibrate(100);
+        navigator.vibrate(90);
       } catch {
         // Ignore vibrate failures
       }
     }
 
+    await new Promise((resolve) => window.setTimeout(resolve, 140));
     await stopCamera();
+    setScanSuccessFlash(false);
 
     const parsed = parseBarcodeContent(clean, apartamentos, blocos);
     setScannedCode(clean);
@@ -383,48 +542,220 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Iniciar câmera para leitura contínua
+  // Criar instância nativa do BarcodeDetector se suportada pelo navegador/Android
+  const createNativeBarcodeDetector = async (): Promise<NativeBarcodeDetector | null> => {
+    try {
+      const DetectorCtor = (
+        window as unknown as { BarcodeDetector?: NativeBarcodeDetectorConstructor }
+      ).BarcodeDetector;
+      if (!DetectorCtor) return null;
+
+      if (typeof DetectorCtor.getSupportedFormats === 'function') {
+        const available = await DetectorCtor.getSupportedFormats();
+        const filtered = NATIVE_TARGET_FORMATS.filter((f) => available.includes(f));
+        if (filtered.length === 0) return null;
+        return new DetectorCtor({ formats: filtered });
+      }
+      return new DetectorCtor({ formats: NATIVE_TARGET_FORMATS });
+    } catch {
+      return null;
+    }
+  };
+
+  // Iniciar câmera HD + motor híbrido ultra-rápido (BarcodeDetector nativo + ZXing ROI)
   const startCamera = async () => {
     await stopCamera();
+    const sessionId = ++cameraSessionRef.current;
     setIsStartingCamera(true);
     setCameraError(null);
+    setScanSuccessFlash(false);
     hasDetectedRef.current = false;
 
     try {
-      const container = document.getElementById(cameraElementId);
-      if (!container) {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('getUserMedia não disponível');
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1920, min: 1280 },
+            height: { ideal: 1080, min: 720 },
+          },
+          audio: false,
+        });
+      } catch {
+        // Fallback para câmeras com menor resolução máxima
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode } },
+          audio: false,
+        });
+      }
+
+      if (sessionId !== cameraSessionRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const videoEl = videoRef.current;
+      if (!videoEl) {
+        stream.getTracks().forEach((t) => t.stop());
         setIsStartingCamera(false);
         return;
       }
 
-      const html5QrCode = new Html5Qrcode(cameraElementId, {
-        formatsToSupport: SUPPORTED_FORMATS,
-        useBarCodeDetectorIfSupported: true,
-        verbose: false,
-      });
-      scannerRef.current = html5QrCode;
+      streamRef.current = stream;
+      videoEl.srcObject = stream;
+      await videoEl.play();
 
-      await html5QrCode.start(
-        { facingMode },
-        {
-          fps: 12,
-          qrbox: { width: 250, height: 130 },
-          aspectRatio: 1.5,
-        },
-        (decodedText) => {
-          handleCodeDetected(decodedText);
-        },
-        () => {
-          // Quadro sem código detectado — silencioso
+      if (sessionId !== cameraSessionRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const track = stream.getVideoTracks()[0] || null;
+      videoTrackRef.current = track;
+
+      if (track) {
+        const caps = (track.getCapabilities?.() || {}) as MediaTrackCapabilities & {
+          torch?: boolean;
+          zoom?: { min: number; max: number; step?: number };
+          focusMode?: string[];
+        };
+
+        setTorchSupported(Boolean(caps.torch));
+
+        if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+          setZoomRange({ min: caps.zoom.min, max: caps.zoom.max });
+          // Aplicar leve zoom 1.2x se disponível no traseiro ajuda etiquetas pequenas sem perder campo
+          if (facingMode === 'environment' && caps.zoom.max >= 1.2 && caps.zoom.min <= 1) {
+            try {
+              await track.applyConstraints({
+                advanced: [{ zoom: 1.2 } as MediaTrackConstraintSet],
+              });
+              setZoomLevel(1.2);
+            } catch {
+              setZoomLevel(1);
+            }
+          }
         }
-      );
+
+        if (caps.focusMode?.includes('continuous')) {
+          try {
+            await track.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+            });
+          } catch {
+            // Silencioso
+          }
+        }
+      }
+
+      const nativeDetector = await createNativeBarcodeDetector();
+      const { oneD, multi } = getZxingReaders();
+      if (!roiCanvasRef.current) {
+        roiCanvasRef.current = document.createElement('canvas');
+      }
+
+      isScanningActiveRef.current = true;
+      setIsStartingCamera(false);
+
+      let frameCounter = 0;
+
+      const scanTick = async () => {
+        if (!isScanningActiveRef.current || hasDetectedRef.current) return;
+        const vid = videoRef.current;
+
+        if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+          frameCounter += 1;
+
+          // 1) Motor principal acelerado por hardware (Android Chrome / WebView / Edge)
+          if (nativeDetector) {
+            try {
+              const results = await nativeDetector.detect(vid);
+              if (results && results.length > 0 && results[0].rawValue) {
+                await handleCodeDetected(results[0].rawValue);
+                return;
+              }
+            } catch {
+              // Continua tentando no próximo quadro
+            }
+          } else {
+            // 2) Fallback ultra-rápido por recorte exato na linha vermelha (iOS Safari / Firefox)
+            const canvas = roiCanvasRef.current!;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              const vw = vid.videoWidth;
+              const vh = vid.videoHeight;
+
+              // 3 de cada 4 quadros leem exclusivamente a faixa da linha vermelha (1D super veloz)
+              const scan2D = frameCounter % 4 === 0;
+
+              if (!scan2D) {
+                const cropW = Math.round(vw * 0.88);
+                const cropH = Math.round(vh * 0.34);
+                const sx = Math.round((vw - cropW) / 2);
+                const sy = Math.round((vh - cropH) / 2);
+                const targetW = Math.min(cropW, 960);
+                const targetH = Math.max(120, Math.round((cropH * targetW) / cropW));
+
+                if (canvas.width !== targetW || canvas.height !== targetH) {
+                  canvas.width = targetW;
+                  canvas.height = targetH;
+                }
+                ctx.drawImage(vid, sx, sy, cropW, cropH, 0, 0, targetW, targetH);
+
+                try {
+                  const res = oneD.decodeFromCanvas(canvas);
+                  const txt = res?.getText();
+                  if (txt) {
+                    await handleCodeDetected(txt);
+                    return;
+                  }
+                } catch {
+                  // Quadro sem código 1D
+                }
+              } else {
+                const side = Math.round(Math.min(vw, vh) * 0.72);
+                const sx = Math.round((vw - side) / 2);
+                const sy = Math.round((vh - side) / 2);
+                const targetSide = Math.min(side, 640);
+
+                if (canvas.width !== targetSide || canvas.height !== targetSide) {
+                  canvas.width = targetSide;
+                  canvas.height = targetSide;
+                }
+                ctx.drawImage(vid, sx, sy, side, side, 0, 0, targetSide, targetSide);
+
+                try {
+                  const res = multi.decodeFromCanvas(canvas);
+                  const txt = res?.getText();
+                  if (txt) {
+                    await handleCodeDetected(txt);
+                    return;
+                  }
+                } catch {
+                  // Quadro sem QR / 2D
+                }
+              }
+            }
+          }
+        }
+
+        if (isScanningActiveRef.current && !hasDetectedRef.current) {
+          scanLoopTimerRef.current = window.setTimeout(scanTick, nativeDetector ? 35 : 50);
+        }
+      };
+
+      scanLoopTimerRef.current = window.setTimeout(scanTick, 40);
     } catch (err) {
       console.warn('Câmera indisponível para leitor de código de barras:', err);
       setCameraError(
-        'Câmera não disponível ou sem permissão. Você ainda pode usar um leitor USB/Bluetooth ou digitar/enviar foto do código abaixo.'
+        'Câmera não disponível ou sem permissão. Libere o acesso à câmera ou use o leitor USB / envio de foto abaixo.'
       );
       await stopCamera();
-    } finally {
       setIsStartingCamera(false);
     }
   };
@@ -439,7 +770,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     if (step === 'SCAN') {
       const timer = setTimeout(() => {
         startCamera();
-      }, 150);
+      }, 100);
       return () => {
         clearTimeout(timer);
         stopCamera();
@@ -457,6 +788,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       clearTypingTimer();
       hasDetectedRef.current = false;
       isAutoSavingRef.current = false;
+      setScanSuccessFlash(false);
       setStep('SCAN');
       setManualCodeInput('');
       setScannedCode('');
@@ -501,29 +833,47 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     return moradoresDoApto.find((m) => m.isPrincipal) || moradoresDoApto[0];
   }, [moradoresDoApto]);
 
-  // Leitura por arquivo/imagem
+  // Leitura por arquivo/imagem (nativo + ZXing fallback)
   const handleScanImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setCameraError(null);
 
+    const objectUrl = URL.createObjectURL(file);
     try {
       await stopCamera();
-      const fileScanner = new Html5Qrcode(fileScannerElementId, {
-        formatsToSupport: SUPPORTED_FORMATS,
-        useBarCodeDetectorIfSupported: true,
-        verbose: false,
-      });
-      const decodedText = await fileScanner.scanFile(file, false);
-      fileScanner.clear();
-      await handleCodeDetected(decodedText);
+
+      const nativeDetector = await createNativeBarcodeDetector();
+      if (nativeDetector && typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file);
+        try {
+          const detected = await nativeDetector.detect(bitmap);
+          if (detected && detected.length > 0 && detected[0].rawValue) {
+            await handleCodeDetected(detected[0].rawValue);
+            return;
+          }
+        } finally {
+          bitmap.close();
+        }
+      }
+
+      const { multi } = getZxingReaders();
+      const result = await multi.decodeFromImageUrl(objectUrl);
+      const txt = result?.getText();
+      if (txt) {
+        await handleCodeDetected(txt);
+        return;
+      }
+
+      throw new Error('Código não identificado na imagem');
     } catch (err) {
       console.warn('Não foi possível ler código de barras na imagem:', err);
       setCameraError(
-        'Não foi possível identificar um código de barras nítido nesta imagem. Tente aproximar mais ou digite o código abaixo.'
+        'Não foi possível identificar um código de barras nítido nesta foto. Tente aproximar mais da linha vermelha.'
       );
       startCamera();
     } finally {
+      URL.revokeObjectURL(objectUrl);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -715,38 +1065,142 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           </button>
         </div>
 
-        {/* Elemento oculto necessário para scanFile */}
-        <div id={fileScannerElementId} className="hidden" />
-
         {/* Corpo com Scroll */}
-        <div className="p-4 overflow-y-auto flex-1 space-y-4">
+        <div className="p-4 overflow-y-auto flex-1 space-y-3.5">
           {/* ========================================================== */}
-          {/* ETAPA 1: LEITURA DO CÓDIGO DE BARRAS */}
+          {/* ETAPA 1: LEITURA DO CÓDIGO DE BARRAS COM LASER VERMELHO */}
           {/* ========================================================== */}
           {step === 'SCAN' && (
-            <div className="space-y-4">
-              {/* Câmera Scanner */}
-              <div className="relative rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-800 min-h-[220px] flex flex-col items-center justify-center">
-                <div id={cameraElementId} className="w-full" />
+            <div className="space-y-3.5">
+              {/* Visor da Câmera em Alta Definição */}
+              <div
+                onClick={!cameraError && !isStartingCamera ? handleTapFocus : undefined}
+                className="relative rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-800 h-[280px] sm:h-[310px] flex flex-col items-center justify-center select-none cursor-pointer"
+              >
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  autoPlay
+                  className={`w-full h-full object-cover ${cameraError ? 'hidden' : 'block'}`}
+                />
 
-                {isStartingCamera && !cameraError && (
-                  <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center text-white gap-2 p-4">
-                    <div className="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-                    <span className="text-xs text-neutral-300 font-medium">
-                      Iniciando câmera para leitura...
-                    </span>
+                {/* Overlay com janela de leitura e linha laser vermelha */}
+                {!cameraError && !isStartingCamera && (
+                  <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
+                    {/* Moldura escurecida ao redor da área de leitura */}
+                    <div
+                      className={`relative w-[88%] h-[42%] rounded-xl transition-all duration-150 shadow-[0_0_0_9999px_rgba(0,0,0,0.48)] ${
+                        scanSuccessFlash
+                          ? 'ring-2 ring-emerald-400 bg-emerald-400/15'
+                          : 'ring-1 ring-white/25'
+                      }`}
+                    >
+                      {/* Cantos da mira */}
+                      <span
+                        className={`absolute -top-0.5 -left-0.5 w-6 h-6 border-t-[3px] border-l-[3px] rounded-tl-xl transition-colors ${
+                          scanSuccessFlash ? 'border-emerald-400' : 'border-red-500'
+                        }`}
+                      />
+                      <span
+                        className={`absolute -top-0.5 -right-0.5 w-6 h-6 border-t-[3px] border-r-[3px] rounded-tr-xl transition-colors ${
+                          scanSuccessFlash ? 'border-emerald-400' : 'border-red-500'
+                        }`}
+                      />
+                      <span
+                        className={`absolute -bottom-0.5 -left-0.5 w-6 h-6 border-b-[3px] border-l-[3px] rounded-bl-xl transition-colors ${
+                          scanSuccessFlash ? 'border-emerald-400' : 'border-red-500'
+                        }`}
+                      />
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 w-6 h-6 border-b-[3px] border-r-[3px] rounded-br-xl transition-colors ${
+                          scanSuccessFlash ? 'border-emerald-400' : 'border-red-500'
+                        }`}
+                      />
+
+                      {/* Guia central fixa suave + Linha Laser Vermelha móvel */}
+                      <div className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-xl px-2">
+                        <div
+                          className={`w-full h-[1px] ${
+                            scanSuccessFlash ? 'bg-emerald-300/60' : 'bg-red-500/35'
+                          }`}
+                        />
+                        <div
+                          className={`absolute left-2 right-2 h-[2.5px] rounded-full transition-colors ${
+                            scanSuccessFlash
+                              ? 'bg-emerald-400 shadow-[0_0_14px_3px_rgba(52,211,153,0.95)]'
+                              : 'bg-red-500 shadow-[0_0_12px_2px_rgba(239,68,68,0.95)] animate-scanner-laser'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Pulso visual ao tocar para focar */}
+                    {focusPulse && (
+                      <div className="absolute w-14 h-14 rounded-full border-2 border-amber-400/90 animate-ping" />
+                    )}
+
+                    {/* Dica de alinhamento na parte inferior do visor */}
+                    <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 bg-black/75 backdrop-blur-xs text-white text-[11px] font-semibold px-3 py-1 rounded-full border border-white/15 flex items-center gap-1.5 whitespace-nowrap">
+                      <Zap className="w-3 h-3 text-red-400" />
+                      Alinhe o código na linha vermelha
+                    </div>
                   </div>
                 )}
 
+                {/* Controles rápidos sobre a câmera (Lanterna, Zoom, Alternar câmera) */}
                 {!cameraError && !isStartingCamera && (
-                  <button
-                    type="button"
-                    onClick={() => setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))}
-                    className="absolute top-3 right-3 z-10 bg-black/70 text-white p-2 rounded-full hover:bg-black/90 backdrop-blur-xs border border-white/15"
-                    title="Alternar câmera"
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute top-3 right-3 z-10 flex items-center gap-1.5"
                   >
-                    <RefreshCw className="w-4 h-4" />
-                  </button>
+                    {torchSupported && (
+                      <button
+                        type="button"
+                        onClick={toggleTorch}
+                        className={`p-2 rounded-full backdrop-blur-xs border transition-colors ${
+                          torchOn
+                            ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                            : 'bg-black/70 text-white border-white/15 hover:bg-black/90'
+                        }`}
+                        title="Ligar / Desligar Lanterna"
+                      >
+                        <Flashlight className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    {zoomRange && (
+                      <button
+                        type="button"
+                        onClick={cycleZoom}
+                        className="px-2.5 py-1.5 rounded-full bg-black/70 text-white hover:bg-black/90 backdrop-blur-xs border border-white/15 text-xs font-bold flex items-center gap-1"
+                        title="Alternar Zoom"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        {zoomLevel.toFixed(1).replace('.0', '')}x
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))
+                      }
+                      className="bg-black/70 text-white p-2 rounded-full hover:bg-black/90 backdrop-blur-xs border border-white/15"
+                      title="Alternar câmera"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {isStartingCamera && !cameraError && (
+                  <div className="absolute inset-0 bg-neutral-950/90 flex flex-col items-center justify-center text-white gap-2 p-4">
+                    <div className="w-7 h-7 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                    <span className="text-xs text-neutral-300 font-medium">
+                      Ativando câmera em alta velocidade...
+                    </span>
+                  </div>
                 )}
 
                 {cameraError && (
@@ -785,39 +1239,35 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   className="w-full py-2.5 px-4 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-neutral-200 transition-colors"
                 >
                   <Upload className="w-4 h-4 text-emerald-600" />
-                  Ler Código de Barras de uma Foto / Galeria
+                  Ler Código de uma Foto / Galeria
                 </button>
               </div>
 
-              {/* Entrada direta para leitor USB / Bluetooth ou digitação */}
+              {/* Entrada direta para leitor USB / Bluetooth ou digitação (sem autoFocus para não abrir teclado sobre a câmera) */}
               <form
                 onSubmit={handleManualSubmit}
-                className="bg-neutral-50 border border-neutral-200 rounded-2xl p-3.5 space-y-2.5"
+                className="bg-neutral-50 border border-neutral-200 rounded-2xl p-3 space-y-2"
               >
                 <label className="text-xs font-bold text-neutral-700 uppercase flex items-center gap-1.5">
                   <Keyboard className="w-4 h-4 text-emerald-600" />
-                  Leitor USB / Pistola ou Digitação Manual
+                  Leitor USB / Pistola ou Digitação
                 </label>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={manualCodeInput}
                     onChange={(e) => setManualCodeInput(e.target.value)}
-                    placeholder="Bipe com o leitor ou digite o código (ex: APTO-102 ou rastreio)"
-                    autoFocus
-                    className="flex-1 px-3.5 py-2.5 bg-white border border-neutral-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 focus:outline-hidden"
+                    placeholder="Bipe ou digite o código (ex: APTO-102 ou rastreio)"
+                    className="flex-1 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600 focus:outline-hidden"
                   />
                   <button
                     type="submit"
                     disabled={!manualCodeInput.trim()}
-                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shrink-0"
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shrink-0"
                   >
-                    Ler Código
+                    Ler
                   </button>
                 </div>
-                <p className="text-[11px] text-neutral-500">
-                  Suporta códigos de barras lineares (EAN, Code 128, Code 39, ITF) e QR Codes de etiquetas de encomendas.
-                </p>
               </form>
             </div>
           )}

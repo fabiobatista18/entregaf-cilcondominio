@@ -1,1 +1,16 @@
 @import "tailwindcss";
+
+@keyframes scanner-laser-sweep {
+  0%, 100% {
+    transform: translateY(-42px);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translateY(42px);
+    opacity: 1;
+  }
+}
+
+.animate-scanner-laser {
+  animation: scanner-laser-sweep 1.8s ease-in-out infinite;
+}
