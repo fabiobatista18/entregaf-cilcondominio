@@ -16,7 +16,8 @@ import {
   BadgeCheck,
   Sparkles,
   Info,
-  ChevronRight
+  ChevronRight,
+  Search
 } from 'lucide-react';
 import { User, UserRole, Bloco, Apartamento, Condominio } from '../types';
 import { 
@@ -25,7 +26,11 @@ import {
   resetPassword, 
   getBlocos, 
   getApartamentos,
-  getCondominio
+  getCondominio,
+  getCondominiosPublicos,
+  buscarCondominioPorCodigo,
+  getEstruturaCondominioPublica,
+  setActiveCondominiumId
 } from '../services/firebase';
 
 interface AuthPageProps {
@@ -53,8 +58,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [senha, setSenha] = useState('');
   const [confirmarSenha, setConfirmarSenha] = useState('');
 
-  // Dados e Identidade do Condomínio (Nome e Logotipo definidos pelo Síndico)
+  // Dados e Identidade do Condomínio (Multi-Condomínio)
   const [condominio, setCondominio] = useState<Condominio | null>(null);
+  const [condominiosLista, setCondominiosLista] = useState<Condominio[]>([]);
+  const [codigoCondoInput, setCodigoCondoInput] = useState('');
+  const [codigoBuscaFeedback, setCodigoBuscaFeedback] = useState('');
+  const [isBuscandoCondo, setIsBuscandoCondo] = useState(false);
 
   // Campos específicos do Morador
   const [blocos, setBlocos] = useState<Bloco[]>([]);
@@ -74,8 +83,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [turno, setTurno] = useState('06:00 às 14:00 (Manhã)');
   const [codigoCracha, setCodigoCracha] = useState('');
 
-  // Campos específicos do Síndico
-  const [condominioNome, setCondominioNome] = useState('Condomínio Residencial');
+  // Campos específicos do Síndico (Novo Condomínio)
+  const [condominioNome, setCondominioNome] = useState('');
+  const [novoCodigoAcesso, setNovoCodigoAcesso] = useState('');
   const [cargo, setCargo] = useState('Síndico(a) Geral');
 
   // Controle de carregamento e feedback
@@ -85,33 +95,60 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
 
-  // Carregar blocos, apartamentos e identidade do condomínio
+  const selecionarCondominioAtivo = async (target: Condominio) => {
+    setActiveCondominiumId(target.id);
+    setCondominio(target);
+    setCodigoCondoInput(target.codigoAcesso || '');
+    setBlocoId('');
+    setApartamentoId('');
+    try {
+      const est = await getEstruturaCondominioPublica(target.id);
+      setBlocos(est.blocos);
+      setApartamentos(est.apartamentos);
+    } catch {
+      const [blList, apList] = await Promise.all([getBlocos(), getApartamentos()]);
+      setBlocos(blList);
+      setApartamentos(apList);
+    }
+  };
+
+  // Carregar condomínios, blocos, apartamentos e identidade do condomínio ativo
   useEffect(() => {
     async function loadEstrutura() {
       try {
-        const [blList, apList, condo] = await Promise.all([
-          getBlocos(),
-          getApartamentos(),
-          getCondominio(),
+        const params = new URLSearchParams(window.location.search);
+        const condoCodeParam = params.get('condo');
+
+        let condoAtual: Condominio | null = null;
+        if (condoCodeParam) {
+          condoAtual = await buscarCondominioPorCodigo(condoCodeParam);
+        }
+
+        const [listaCondos, fallbackCondo] = await Promise.all([
+          getCondominiosPublicos(),
+          condoAtual ? Promise.resolve(condoAtual) : getCondominio(),
         ]);
-        setBlocos(blList);
-        setApartamentos(apList);
-        setCondominio(condo);
-        setBlocoId('');
-        setApartamentoId('');
-        if (condo?.nome) setCondominioNome(condo.nome);
+
+        setCondominiosLista(listaCondos);
+        const escolhido = condoAtual || fallbackCondo;
+        if (escolhido) {
+          await selecionarCondominioAtivo(escolhido);
+        } else {
+          const [blList, apList] = await Promise.all([getBlocos(), getApartamentos()]);
+          setBlocos(blList);
+          setApartamentos(apList);
+        }
       } catch (err) {
         console.warn('Erro ao carregar estrutura:', err);
       }
     }
     loadEstrutura();
 
-    // Sincronizar reativamente caso o Síndico altere o nome ou logotipo
     const handleStorageUpdate = () => loadEstrutura();
     const handleCondoUpdate = (e: any) => {
       if (e?.detail) {
         setCondominio(e.detail);
-        if (e.detail.nome) setCondominioNome(e.detail.nome);
+        setCodigoCondoInput(e.detail.codigoAcesso || '');
       } else {
         loadEstrutura();
       }
@@ -123,6 +160,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       window.removeEventListener('condominio-updated', handleCondoUpdate);
     };
   }, []);
+
+  const handleBuscarCondoPorCodigo = async () => {
+    if (!codigoCondoInput.trim()) return;
+    setIsBuscandoCondo(true);
+    setCodigoBuscaFeedback('');
+    try {
+      const found = await buscarCondominioPorCodigo(codigoCondoInput.trim());
+      if (found) {
+        await selecionarCondominioAtivo(found);
+        setCodigoBuscaFeedback(`Condomínio "${found.nome}" selecionado.`);
+      } else {
+        setCodigoBuscaFeedback('Nenhum condomínio ativo encontrado com esse código.');
+      }
+    } finally {
+      setIsBuscandoCondo(false);
+    }
+  };
 
   // Filtrar apartamentos pelo bloco selecionado
   const aptosDoBloco = apartamentos.filter((a) => !blocoId || a.blocoId === blocoId);
@@ -166,12 +220,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       setErrorMsg('Por favor, informe seu telefone de contato.');
       return;
     }
-    if (!senha || senha.length < 4) {
-      setErrorMsg('A senha deve ter pelo menos 4 caracteres.');
+    if (!senha || senha.length < 6) {
+      setErrorMsg('A senha deve ter pelo menos 6 caracteres para acesso seguro.');
       return;
     }
     if (senha !== confirmarSenha) {
       setErrorMsg('As senhas digitadas não coincidem.');
+      return;
+    }
+
+    // Validações de Morador e Porteiro: exigir condomínio selecionado
+    if (selectedRole !== 'ADMIN' && !condominio?.id) {
+      setErrorMsg('Informe o código do condomínio ou selecione seu condomínio antes de cadastrar.');
       return;
     }
 
@@ -195,7 +255,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     // Validações de Síndico
     if (selectedRole === 'ADMIN' && !condominioNome.trim()) {
-      setErrorMsg('Informe o nome do condomínio.');
+      setErrorMsg('Informe o nome do novo condomínio que deseja cadastrar.');
       return;
     }
 
@@ -208,6 +268,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         telefone: telefone.trim(),
         senha,
         role: selectedRole,
+        condominiumId: selectedRole !== 'ADMIN' ? condominio?.id : undefined,
         blocoId: modoUnidade === 'LISTA' && !isNovoBloco && blocoId ? blocoId : undefined,
         apartamentoId: modoUnidade === 'LISTA' && !isNovoApto && apartamentoId ? apartamentoId : undefined,
         blocoNome: modoUnidade === 'MANUAL' 
@@ -222,7 +283,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         turno: selectedRole === 'PORTEIRO' ? turno : undefined,
         cargo: selectedRole === 'ADMIN' ? cargo : selectedRole === 'PORTEIRO' ? `Portaria (${codigoCracha})` : undefined,
         condominioNome: selectedRole === 'ADMIN' ? condominioNome.trim() : undefined,
+        codigoAcesso: selectedRole === 'ADMIN' ? (novoCodigoAcesso.trim() || undefined) : undefined,
       });
+
+      if (user.requiresEmailConfirmation) {
+        setSuccessMsg('Cadastro criado! Enviamos um link de confirmação para o seu e-mail. Confirme seu e-mail e faça login abaixo.');
+        setLoginEmail(email.trim());
+        setMode('LOGIN');
+        setIsLoading(false);
+        return;
+      }
 
       const roleLabels: Record<UserRole, string> = {
         MORADOR: 'Área do Morador',
@@ -244,12 +314,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   // Recuperação de senha
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
     if (!loginEmail) {
       setErrorMsg('Digite seu e-mail cadastrado no campo de e-mail.');
       return;
     }
-    await resetPassword(loginEmail);
-    setForgotSent(true);
+    try {
+      await resetPassword(loginEmail);
+      setForgotSent(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível enviar o link de redefinição.';
+      setErrorMsg(msg);
+    }
   };
 
   return (
@@ -609,12 +685,71 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </div>
             </div>
 
-            {/* 3. CAMPOS ESPECÍFICOS DO PERFIL */}
+            {/* 3. CAMPOS ESPECÍFICOS DO PERFIL + CONDOMÍNIO */}
             <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200/80 space-y-3">
               <label className="block text-xs font-bold text-neutral-800 uppercase flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-blue-600" />
-                3. Dados do Serviço ({selectedRole === 'MORADOR' ? 'Unidade Residencial' : selectedRole === 'PORTEIRO' ? 'Turno & Portaria' : 'Condomínio'})
+                3. Dados do Serviço ({selectedRole === 'MORADOR' ? 'Condomínio & Unidade' : selectedRole === 'PORTEIRO' ? 'Condomínio & Turno' : 'Novo Condomínio'})
               </label>
+
+              {/* SELETOR DE CONDOMÍNIO POR CÓDIGO OU LISTA PARA MORADOR / PORTEIRO */}
+              {selectedRole !== 'ADMIN' && (
+                <div className="bg-white border border-neutral-200 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-neutral-700 uppercase">
+                      Condomínio de Acesso
+                    </label>
+                    {condominio?.codigoAcesso && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                        Código: {condominio.codigoAcesso}
+                      </span>
+                    )}
+                  </div>
+
+                  {condominiosLista.length > 0 && (
+                    <select
+                      value={condominio?.id || ''}
+                      onChange={(e) => {
+                        const chosen = condominiosLista.find((c) => c.id === e.target.value);
+                        if (chosen) {
+                          selecionarCondominioAtivo(chosen);
+                          setCodigoBuscaFeedback('');
+                        }
+                      }}
+                      className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                    >
+                      {condominiosLista.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nome}{c.codigoAcesso ? ` (Código: ${c.codigoAcesso})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={codigoCondoInput}
+                      onChange={(e) => setCodigoCondoInput(e.target.value.toUpperCase())}
+                      placeholder="Ou digite o código do condomínio (ex: JARDIM01)"
+                      className="flex-1 p-2 bg-neutral-50 border border-neutral-300 rounded-xl text-xs uppercase font-bold focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleBuscarCondoPorCodigo}
+                      disabled={isBuscandoCondo || !codigoCondoInput.trim()}
+                      className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      {isBuscandoCondo ? '...' : 'Aplicar'}
+                    </button>
+                  </div>
+
+                  {codigoBuscaFeedback && (
+                    <p className="text-[11px] font-medium text-blue-700">{codigoBuscaFeedback}</p>
+                  )}
+                </div>
+              )}
 
               {/* MORADOR: BLOCO E APARTAMENTO COM OPÇÃO EM BRANCO E ENTRADA MANUAL */}
               {selectedRole === 'MORADOR' && (
@@ -862,37 +997,53 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 </div>
               )}
 
-              {/* SÍNDICO: NOME DO CONDOMÍNIO E CARGO */}
+              {/* SÍNDICO: CRIAR NOVO CONDOMÍNIO (MULTI-TENANT) */}
               {selectedRole === 'ADMIN' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
-                      Nome do Condomínio
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={condominioNome}
-                      onChange={(e) => setCondominioNome(e.target.value)}
-                      placeholder="Ex: Condomínio Jardim das Flores"
-                      className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                        Nome do Novo Condomínio
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={condominioNome}
+                        onChange={(e) => setCondominioNome(e.target.value)}
+                        placeholder="Ex: Condomínio Jardim das Flores"
+                        className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                        Função / Cargo
+                      </label>
+                      <select
+                        value={cargo}
+                        onChange={(e) => setCargo(e.target.value)}
+                        className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                      >
+                        <option value="Síndico(a) Geral">Síndico(a) Geral</option>
+                        <option value="Subsíndico(a)">Subsíndico(a)</option>
+                        <option value="Gestor(a) Predial">Gestor(a) Predial</option>
+                        <option value="Administradora de Condomínio">Administradora de Condomínio</option>
+                      </select>
+                    </div>
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
-                      Função / Cargo
+                      Código do Condomínio (opcional — para moradores e porteiros)
                     </label>
-                    <select
-                      value={cargo}
-                      onChange={(e) => setCargo(e.target.value)}
-                      className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
-                    >
-                      <option value="Síndico(a) Geral">Síndico(a) Geral</option>
-                      <option value="Subsíndico(a)">Subsíndico(a)</option>
-                      <option value="Gestor(a) Predial">Gestor(a) Predial</option>
-                      <option value="Administradora de Condomínio">Administradora de Condomínio</option>
-                    </select>
+                    <input
+                      type="text"
+                      value={novoCodigoAcesso}
+                      onChange={(e) => setNovoCodigoAcesso(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      placeholder="Ex: SOLAR24 (se vazio, geramos automaticamente)"
+                      maxLength={12}
+                      className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs uppercase font-bold focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
+                    />
                   </div>
                 </div>
               )}
@@ -913,9 +1064,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   <input
                     type="password"
                     required
+                    minLength={6}
                     value={senha}
                     onChange={(e) => setSenha(e.target.value)}
-                    placeholder="Mínimo 4 caracteres"
+                    placeholder="Mínimo 6 caracteres"
                     className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                 </div>

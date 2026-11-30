@@ -17,6 +17,7 @@ export interface User {
   criadoEm?: string;
   cargo?: string;
   turno?: string;
+  authUserId?: string;
 }
 
 export interface Condominio {
@@ -27,6 +28,9 @@ export interface Condominio {
   notifyMode: 'TODOS' | 'PRINCIPAL';
   criadoEm: string;
   logoUrl?: string;
+  codigoAcesso?: string;
+  plano?: 'BASICO' | 'PRO' | 'ENTERPRISE';
+  ativo?: boolean;
 }
 
 export interface Bloco {

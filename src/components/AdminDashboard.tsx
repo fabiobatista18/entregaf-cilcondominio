@@ -24,7 +24,10 @@ import {
   Sparkles,
   Palette,
   Check,
-  Globe
+  Globe,
+  Copy,
+  KeyRound,
+  Link2
 } from 'lucide-react';
 import { User, Condominio, Bloco, Apartamento, Entrega } from '../types';
 import { 
@@ -42,7 +45,8 @@ import {
   toggleUsuarioStatus, 
   getEntregas,
   buscarEntregasRetiradasPorApartamento,
-  isFirebaseConfigured
+  isFirebaseConfigured,
+  isSupabaseConfigured
 } from '../services/firebase';
 
 const LOGO_PRESETS = [
@@ -143,8 +147,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const [userNome, setUserNome] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [userTelefone, setUserTelefone] = useState('');
+  const [userSenha, setUserSenha] = useState('');
+  const [userModalError, setUserModalError] = useState('');
   const [userAptoId, setUserAptoId] = useState('');
   const [userIsPrincipal, setUserIsPrincipal] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
 
   // Filtros de busca
   const [filtroTexto, setFiltroTexto] = useState('');
@@ -266,23 +273,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
 
   const handleAddUsuario = async () => {
     if (!userNome.trim() || !userEmail.trim()) return;
-    const apto = apartamentos.find((a) => a.id === userAptoId);
-    await addUsuario({
-      nome: userNome.trim(),
-      email: userEmail.trim(),
-      telefone: userTelefone.trim() || '(11) 99999-0000',
-      role: userModalRole,
-      apartamentoId: userModalRole === 'MORADOR' ? userAptoId : undefined,
-      blocoId: userModalRole === 'MORADOR' ? apto?.blocoId : undefined,
-      isPrincipal: userModalRole === 'MORADOR' ? userIsPrincipal : undefined,
-      status: 'ATIVO',
-    });
-    setUserNome('');
-    setUserEmail('');
-    setUserTelefone('');
-    setUserIsPrincipal(false);
-    setIsUserModalOpen(false);
-    await loadAll();
+    setUserModalError('');
+    if (isSupabaseConfigured() && userSenha.trim().length > 0 && userSenha.trim().length < 6) {
+      setUserModalError('A senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+    try {
+      const apto = apartamentos.find((a) => a.id === userAptoId);
+      await addUsuario({
+        nome: userNome.trim(),
+        email: userEmail.trim(),
+        telefone: userTelefone.trim() || '(11) 99999-0000',
+        role: userModalRole,
+        apartamentoId: userModalRole === 'MORADOR' ? userAptoId : undefined,
+        blocoId: userModalRole === 'MORADOR' ? apto?.blocoId : undefined,
+        isPrincipal: userModalRole === 'MORADOR' ? userIsPrincipal : undefined,
+        status: 'ATIVO',
+        ...(userSenha.trim() ? { senha: userSenha.trim() } : {}),
+      });
+      setUserNome('');
+      setUserEmail('');
+      setUserTelefone('');
+      setUserSenha('');
+      setUserModalError('');
+      setUserIsPrincipal(false);
+      setIsUserModalOpen(false);
+      await loadAll();
+    } catch (err: unknown) {
+      setUserModalError(err instanceof Error ? err.message : 'Erro ao cadastrar usuário.');
+    }
+  };
+
+  const handleCopyInviteLink = () => {
+    const code = condominio?.codigoAcesso || condominio?.id || '';
+    const inviteUrl = `${window.location.origin}/?condo=${encodeURIComponent(code)}`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(inviteUrl).catch(() => {});
+    }
+    setCopiedInvite(true);
+    setTimeout(() => setCopiedInvite(false), 3000);
   };
 
   const handleToggleStatus = async (id: string) => {
@@ -405,12 +434,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </button>
 
               <span className={`px-2.5 py-1 rounded-full flex items-center gap-1.5 font-semibold ${
-                isFirebaseConfigured()
+                isSupabaseConfigured() || isFirebaseConfigured()
                   ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                   : 'bg-amber-950 text-amber-300 border border-amber-800'
               }`}>
                 <Database className="w-3.5 h-3.5" />
-                {isFirebaseConfigured() ? 'Firebase Conectado' : 'Modo Demonstração (Local)'}
+                {isSupabaseConfigured()
+                  ? 'Supabase Multi-Condomínio'
+                  : isFirebaseConfigured()
+                  ? 'Firebase Conectado'
+                  : 'Modo Demonstração (Local)'}
               </span>
             </div>
           </div>
@@ -491,6 +524,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 Configurar Nome & Logotipo
               </button>
             </div>
+
+            {/* Cartão de Código & Link Exclusivo do Condomínio (Multi-Condomínio) */}
+            {condominio?.codigoAcesso && (
+              <div className="bg-white rounded-3xl p-4 sm:p-5 border border-neutral-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0 border border-blue-200">
+                    <KeyRound className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-neutral-900">
+                        Código de Acesso do Condomínio:
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-lg bg-blue-600 text-white font-mono text-xs font-black tracking-wider">
+                        {condominio.codigoAcesso}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Compartilhe este código ou o link direto para seus moradores e porteiros entrarem vinculados exclusivamente a este condomínio.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyInviteLink}
+                  className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedInvite ? 'Link Copiado!' : 'Copiar Link de Convite'}
+                </button>
+              </div>
+            )}
 
             {/* Grid de Métricas Principais (Item 15) */}
             <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -1234,20 +1299,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </div>
             </div>
 
-            {/* Informações sobre Firebase */}
+            {/* Informações sobre Banco de Dados Multi-Condomínio */}
             <div className="bg-neutral-900 text-white p-6 rounded-3xl shadow-md space-y-3">
-              <h4 className="font-bold text-sm text-neutral-200 flex items-center gap-2">
-                <Database className="w-4 h-4 text-blue-400" />
-                Configuração do Backend Firebase
-              </h4>
-              <p className="text-xs text-neutral-400 leading-relaxed">
-                As variáveis de ambiente estão documentadas em <code>.env.example</code>. Quando você inserir as credenciais no console ou em <code>.env</code>, o aplicativo sincroniza automaticamente com o Cloud Firestore e o Firebase Storage.
-              </p>
-              <div className="p-3 bg-neutral-800 rounded-xl text-xs font-mono text-neutral-300 overflow-x-auto">
-                VITE_FIREBASE_API_KEY="..."<br/>
-                VITE_FIREBASE_PROJECT_ID="..."<br/>
-                EXPO_PUBLIC_FIREBASE_API_KEY="..."
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-bold text-sm text-neutral-200 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-emerald-400" />
+                  Acesso Multi-Condomínio & Banco de Dados
+                </h4>
+                {condominio?.codigoAcesso && (
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    {copiedInvite ? 'Link Copiado!' : `Convite: ?condo=${condominio.codigoAcesso}`}
+                  </button>
+                )}
               </div>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Cada condomínio opera de forma isolada pelo seu identificador único (<code>{condominio?.id}</code>) com login autenticado por senha. Envie o código <strong>{condominio?.codigoAcesso || condominio?.id}</strong> para moradores e porteiros acessarem diretamente este condomínio.
+              </p>
             </div>
           </div>
         )}
@@ -1395,6 +1467,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-neutral-600 mb-1">
+                Senha Inicial de Acesso (mín. 6 dígitos):
+              </label>
+              <input
+                type="password"
+                value={userSenha}
+                onChange={(e) => setUserSenha(e.target.value)}
+                placeholder="Crie uma senha para o usuário entrar"
+                className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
+              />
+            </div>
+
             {userModalRole === 'MORADOR' && (
               <>
                 <div>
@@ -1424,10 +1509,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </>
             )}
 
+            {userModalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+                {userModalError}
+              </div>
+            )}
+
             <div className="flex gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setIsUserModalOpen(false)}
+                onClick={() => {
+                  setIsUserModalOpen(false);
+                  setUserModalError('');
+                }}
                 className="flex-1 py-2.5 border border-neutral-300 rounded-xl text-xs font-bold text-neutral-700"
               >
                 Cancelar

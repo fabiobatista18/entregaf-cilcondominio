@@ -13,7 +13,15 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { User, UserRole, Entrega, Condominio } from './types';
-import { getCurrentUser, logout, getEntregas, getApartamentos, getCondominio } from './services/firebase';
+import {
+  getCurrentUser,
+  logout,
+  getEntregas,
+  getApartamentos,
+  getCondominio,
+  restoreAuthenticatedSession,
+  buscarCondominioPorCodigo,
+} from './services/firebase';
 import { PortariaView } from './components/PortariaView';
 import { MoradorView } from './components/MoradorView';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -28,12 +36,32 @@ export default function App() {
   const [showInfoModal, setShowInfoModal] = useState(false);
   const [moradorAptoDesc, setMoradorAptoDesc] = useState<string>('');
 
-  // Carregar usuário salvo e dados do condomínio
+  // Carregar usuário salvo / sessão autenticada e dados do condomínio
   useEffect(() => {
-    const user = getCurrentUser();
-    setCurrentUser(user);
-    getCondominio().then(setCondominio);
-    setIsAuthChecking(false);
+    let active = true;
+
+    async function initSession() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const condoCodeParam = params.get('condo');
+        if (condoCodeParam) {
+          await buscarCondominioPorCodigo(condoCodeParam);
+        }
+
+        const user = await restoreAuthenticatedSession();
+        if (!active) return;
+        setCurrentUser(user);
+        const condo = await getCondominio();
+        if (active) setCondominio(condo);
+      } catch (err) {
+        console.warn('Erro ao inicializar sessão:', err);
+        if (active) setCurrentUser(getCurrentUser());
+      } finally {
+        if (active) setIsAuthChecking(false);
+      }
+    }
+
+    initSession();
 
     const handleStorageUpdate = () => {
       const u = getCurrentUser();
@@ -47,6 +75,7 @@ export default function App() {
     window.addEventListener('storage-updated', handleStorageUpdate);
     window.addEventListener('condominio-updated', handleCondoUpdate);
     return () => {
+      active = false;
       window.removeEventListener('storage-updated', handleStorageUpdate);
       window.removeEventListener('condominio-updated', handleCondoUpdate);
     };

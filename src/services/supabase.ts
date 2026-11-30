@@ -32,13 +32,15 @@ export const isSupabaseConfigured = (): boolean => {
 };
 
 let supabaseInstance: SupabaseClient | null = null;
+let supabaseEphemeralInstance: SupabaseClient | null = null;
 
 if (isSupabaseConfigured()) {
   try {
     supabaseInstance = createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        persistSession: false,
-        autoRefreshToken: false,
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
       },
     });
   } catch (err) {
@@ -48,6 +50,21 @@ if (isSupabaseConfigured()) {
 
 export const supabase = supabaseInstance;
 
+// Cliente secundário sem persistência de sessão para o síndico criar contas de moradores/porteiros sem sair da própria sessão
+export function getEphemeralSupabaseClient(): SupabaseClient | null {
+  if (!isSupabaseConfigured()) return null;
+  if (!supabaseEphemeralInstance) {
+    supabaseEphemeralInstance = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        storageKey: 'sb-ephemeral-admin-create',
+      },
+    });
+  }
+  return supabaseEphemeralInstance;
+}
+
 // ============================================================================
 // MAPPERS ENTRE MODELOS TYPESCRIPT (camelCase) E TABELAS SUPABASE (snake_case)
 // ============================================================================
@@ -56,11 +73,14 @@ export function mapCondominioFromDb(row: Record<string, any>): Condominio {
   return {
     id: row.id,
     nome: row.nome,
-    endereco: row.endereco,
-    possuiBlocos: Boolean(row.possui_blocos),
+    endereco: row.endereco || '',
+    possuiBlocos: Boolean(row.possui_blocos ?? true),
     notifyMode: row.notify_mode === 'PRINCIPAL' ? 'PRINCIPAL' : 'TODOS',
     criadoEm: row.criado_em || '',
     logoUrl: row.logo_url || '',
+    codigoAcesso: row.codigo_acesso || undefined,
+    plano: row.plano || 'PRO',
+    ativo: row.ativo !== undefined ? Boolean(row.ativo) : true,
   };
 }
 
@@ -73,6 +93,9 @@ export function mapCondominioToDb(c: Condominio): Record<string, any> {
     notify_mode: c.notifyMode,
     criado_em: c.criadoEm,
     logo_url: c.logoUrl || '',
+    ...(c.codigoAcesso ? { codigo_acesso: c.codigoAcesso.toUpperCase() } : {}),
+    plano: c.plano || 'PRO',
+    ativo: c.ativo !== undefined ? c.ativo : true,
   };
 }
 
@@ -130,6 +153,7 @@ export function mapUsuarioFromDb(row: Record<string, any>): User {
     criadoEm: row.criado_em || undefined,
     cargo: row.cargo || undefined,
     turno: row.turno || undefined,
+    authUserId: row.auth_user_id || undefined,
   };
 }
 
@@ -149,6 +173,7 @@ export function mapUsuarioToDb(u: User): Record<string, any> {
     criado_em: u.criadoEm || null,
     cargo: u.cargo || null,
     turno: u.turno || null,
+    ...(u.authUserId ? { auth_user_id: u.authUserId } : {}),
   };
 }
 
