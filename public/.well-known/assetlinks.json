@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "br.com.xn__entregueia_t8a.twa",
+      "sha256_cert_fingerprints": [
+        "6D:25:BE:0D:EC:34:0D:B9:BB:EE:1E:A2:D6:4E:7C:11:09:B7:3A:CE:8C:91:34:BD:8D:F6:1E:3C:69:69:AB:5C"
+      ]
+    }
+  }
+]
