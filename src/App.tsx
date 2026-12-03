@@ -27,6 +27,8 @@ import { MoradorView } from './components/MoradorView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthPage } from './components/AuthPage';
 import { PushNotificationToast } from './components/PushNotificationToast';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -198,6 +200,8 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton variant="header" />
+
           {/* Botão para Encerrar Sessão com Segurança */}
           <button
             type="button"
@@ -363,6 +367,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

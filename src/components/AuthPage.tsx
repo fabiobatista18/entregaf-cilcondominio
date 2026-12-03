@@ -32,6 +32,7 @@ import {
   getEstruturaCondominioPublica,
   setActiveCondominiumId
 } from '../services/firebase';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthPageProps {
   onLoginSuccess: (user: User) => void;
@@ -357,6 +358,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           <p className="text-xs sm:text-sm font-semibold text-blue-600 tracking-wide mt-1 uppercase">
             {condominio?.endereco || 'Portaria Digital & Gestão de Encomendas'}
           </p>
+          <div className="mt-3 max-w-xs mx-auto">
+            <PWAInstallButton variant="card" />
+          </div>
         </div>
 
         {/* Abas Alternadoras: ENTRAR / CADASTRAR-SE */}

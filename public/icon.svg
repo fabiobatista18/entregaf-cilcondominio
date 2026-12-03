@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#1e3a8a" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <g transform="translate(88 96)">
+    <!-- Delivery box -->
+    <path d="M168 24 L312 96 L312 248 L168 320 L24 248 L24 96 Z" fill="#ffffff" />
+    <path d="M168 24 L312 96 L168 168 L24 96 Z" fill="#dbeafe" />
+    <path d="M168 168 L312 96 L312 248 L168 320 Z" fill="#e2e8f0" />
+    <path d="M92 60 L236 132 L268 116 L124 44 Z" fill="url(#accent)" />
+    <!-- Emerald badge checkmark -->
+    <circle cx="272" cy="248" r="64" fill="#10b981" stroke="#0f172a" stroke-width="14" />
+    <path d="M244 248 L264 268 L302 230" fill="none" stroke="#ffffff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
