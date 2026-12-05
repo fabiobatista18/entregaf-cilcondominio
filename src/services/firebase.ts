@@ -279,10 +279,12 @@ function getLocal<T>(key: string, defaultVal: T): T {
   }
 }
 
-function setLocal<T>(key: string, val: T): void {
+function setLocal<T>(key: string, val: T, notify = false): void {
   try {
     localStorage.setItem(key, JSON.stringify(val));
-    window.dispatchEvent(new Event('storage-updated'));
+    if (notify) {
+      window.dispatchEvent(new Event('storage-updated'));
+    }
   } catch (err) {
     console.warn('Tentando recuperar espaço para salvar:', err);
     try {
@@ -300,7 +302,9 @@ function setLocal<T>(key: string, val: T): void {
         }
       }
       localStorage.setItem(key, JSON.stringify(val));
-      window.dispatchEvent(new Event('storage-updated'));
+      if (notify) {
+        window.dispatchEvent(new Event('storage-updated'));
+      }
     } catch (innerErr) {
       console.error('Erro crítico ao salvar no localStorage:', innerErr);
     }
@@ -312,15 +316,16 @@ function setLocalForCondo<T extends { condominiumId: string }>(
   key: string,
   defaultVal: T[],
   condoId: string,
-  condoItems: T[]
+  condoItems: T[],
+  notify = false
 ): void {
   const all = getLocal<T[]>(key, defaultVal);
   const others = all.filter((item) => item.condominiumId !== condoId);
-  setLocal(key, [...condoItems, ...others]);
+  setLocal(key, [...condoItems, ...others], notify);
 }
 
-function saveCondoInCache(condo: Condominio): void {
-  setLocal(STORAGE_KEY_CONDO, condo);
+function saveCondoInCache(condo: Condominio, notify = false): void {
+  setLocal(STORAGE_KEY_CONDO, condo, false);
   localStorage.setItem(STORAGE_KEY_ACTIVE_CONDO_ID, condo.id);
   const list = getLocal<Condominio[]>(STORAGE_KEY_CONDOS_LIST, [INITIAL_CONDO]);
   const idx = list.findIndex((c) => c.id === condo.id);
@@ -329,7 +334,7 @@ function saveCondoInCache(condo: Condominio): void {
   } else {
     list.push(condo);
   }
-  setLocal(STORAGE_KEY_CONDOS_LIST, list);
+  setLocal(STORAGE_KEY_CONDOS_LIST, list, notify);
 }
 
 export function getActiveCondominiumId(): string {
@@ -599,7 +604,6 @@ export async function updateCondominio(data: Partial<Condominio>): Promise<Condo
     }
   }
 
-  window.dispatchEvent(new Event('storage-updated'));
   window.dispatchEvent(new CustomEvent('condominio-updated', { detail: updated }));
   return updated;
 }
@@ -636,7 +640,9 @@ export async function getBlocos(): Promise<Bloco[]> {
 
 export async function addBloco(nome: string, targetCondoId?: string): Promise<Bloco> {
   const condoId = targetCondoId || getActiveCondominiumId();
-  const blocos = await getBlocos();
+  const blocos = getLocal<Bloco[]>(STORAGE_KEY_BLOCOS, INITIAL_BLOCOS).filter(
+    (b) => b.condominiumId === condoId
+  );
   const novo: Bloco = {
     id: `bloco_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     condominiumId: condoId,
@@ -659,7 +665,9 @@ export async function addBloco(nome: string, targetCondoId?: string): Promise<Bl
 
 export async function deleteBloco(id: string): Promise<void> {
   const condoId = getActiveCondominiumId();
-  const blocos = await getBlocos();
+  const blocos = getLocal<Bloco[]>(STORAGE_KEY_BLOCOS, INITIAL_BLOCOS).filter(
+    (b) => b.condominiumId === condoId
+  );
   setLocalForCondo(
     STORAGE_KEY_BLOCOS,
     INITIAL_BLOCOS,
@@ -716,7 +724,9 @@ export async function addApartamento(
   targetCondoId?: string
 ): Promise<Apartamento> {
   const condoId = targetCondoId || getActiveCondominiumId();
-  const aptos = await getApartamentos();
+  const aptos = getLocal<Apartamento[]>(STORAGE_KEY_APTOS, INITIAL_APTOS).filter(
+    (a) => a.condominiumId === condoId
+  );
   const novo: Apartamento = {
     id: `apto_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     condominiumId: condoId,
@@ -741,7 +751,9 @@ export async function addApartamento(
 
 export async function deleteApartamento(id: string): Promise<void> {
   const condoId = getActiveCondominiumId();
-  const aptos = await getApartamentos();
+  const aptos = getLocal<Apartamento[]>(STORAGE_KEY_APTOS, INITIAL_APTOS).filter(
+    (a) => a.condominiumId === condoId
+  );
   setLocalForCondo(
     STORAGE_KEY_APTOS,
     INITIAL_APTOS,
@@ -803,11 +815,25 @@ export async function addUsuario(
   data: Omit<User, 'id' | 'condominiumId' | 'criadoEm'> & { senha?: string }
 ): Promise<User> {
   const condoId = getActiveCondominiumId();
-  const users = await getUsuarios();
+  const users = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
+    (u) => u.condominiumId === condoId
+  );
   const emailNorm = data.email.trim().toLowerCase();
 
   if (users.some((u) => u.email.toLowerCase() === emailNorm)) {
     throw new Error('Já existe um usuário cadastrado com este e-mail.');
+  }
+
+  if (isSupabaseConfigured() && supabase) {
+    const { data: existingRemote } = await supabase
+      .from('usuarios')
+      .select('id')
+      .eq('condominium_id', condoId)
+      .ilike('email', emailNorm)
+      .maybeSingle();
+    if (existingRemote) {
+      throw new Error('Já existe um usuário cadastrado com este e-mail.');
+    }
   }
 
   let createdAuthUserId: string | undefined;
@@ -858,8 +884,14 @@ export async function addUsuario(
 
 export async function updateUsuario(id: string, data: Partial<User>): Promise<User> {
   const condoId = getActiveCondominiumId();
-  const users = await getUsuarios();
-  const index = users.findIndex((u) => u.id === id);
+  let users = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
+    (u) => u.condominiumId === condoId
+  );
+  let index = users.findIndex((u) => u.id === id);
+  if (index === -1) {
+    users = await getUsuarios();
+    index = users.findIndex((u) => u.id === id);
+  }
   if (index === -1) throw new Error('Usuário não encontrado');
   users[index] = { ...users[index], ...data };
   setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
@@ -880,8 +912,14 @@ export async function updateUsuario(id: string, data: Partial<User>): Promise<Us
 
 export async function toggleUsuarioStatus(id: string): Promise<User> {
   const condoId = getActiveCondominiumId();
-  const users = await getUsuarios();
-  const user = users.find((u) => u.id === id);
+  let users = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
+    (u) => u.condominiumId === condoId
+  );
+  let user = users.find((u) => u.id === id);
+  if (!user) {
+    users = await getUsuarios();
+    user = users.find((u) => u.id === id);
+  }
   if (!user) throw new Error('Usuário não encontrado');
   user.status = user.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
   setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
@@ -1051,7 +1089,9 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
     ...(input.codigoBarras ? { codigoBarras: input.codigoBarras } : {}),
   };
 
-  const entregas = await getEntregas();
+  const entregas = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES).filter(
+    (e) => e.condominiumId === condoId
+  );
   entregas.unshift(novaEntrega);
   setLocalForCondo(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES, condoId, entregas);
 
@@ -1113,8 +1153,22 @@ export async function confirmarRetirada(
   assinaturaUrl?: string
 ): Promise<Entrega> {
   const condoId = getActiveCondominiumId();
-  const entregas = await getEntregas();
-  const index = entregas.findIndex((e) => e.id === entregaId);
+  let entregas = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES).filter(
+    (e) => e.condominiumId === condoId
+  );
+  let index = entregas.findIndex((e) => e.id === entregaId);
+  if (index === -1 && isSupabaseConfigured() && supabase) {
+    const { data } = await supabase
+      .from('entregas')
+      .select('*')
+      .eq('id', entregaId)
+      .eq('condominium_id', condoId)
+      .maybeSingle();
+    if (data) {
+      entregas.unshift(mapEntregaFromDb(data));
+      index = 0;
+    }
+  }
   if (index === -1) throw new Error('Entrega não encontrada');
 
   const now = new Date();
@@ -1177,8 +1231,22 @@ export async function confirmarRetirada(
 
 export async function cancelarEntrega(entregaId: string, usuario: { id: string; nome: string }): Promise<Entrega> {
   const condoId = getActiveCondominiumId();
-  const entregas = await getEntregas();
-  const index = entregas.findIndex((e) => e.id === entregaId);
+  let entregas = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES).filter(
+    (e) => e.condominiumId === condoId
+  );
+  let index = entregas.findIndex((e) => e.id === entregaId);
+  if (index === -1 && isSupabaseConfigured() && supabase) {
+    const { data } = await supabase
+      .from('entregas')
+      .select('*')
+      .eq('id', entregaId)
+      .eq('condominium_id', condoId)
+      .maybeSingle();
+    if (data) {
+      entregas.unshift(mapEntregaFromDb(data));
+      index = 0;
+    }
+  }
   if (index === -1) throw new Error('Entrega não encontrada');
 
   const updated: Entrega = {
@@ -1364,7 +1432,6 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
 
     setLocal(STORAGE_KEY_CURRENT_USER, newUser);
     window.dispatchEvent(new Event('auth-changed'));
-    window.dispatchEvent(new Event('storage-updated'));
     return newUser;
   }
 
@@ -1465,7 +1532,6 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
   }
 
   window.dispatchEvent(new Event('auth-changed'));
-  window.dispatchEvent(new Event('storage-updated'));
   return newUser;
 }
 
@@ -1510,7 +1576,6 @@ export async function login(email: string, pass: string): Promise<User> {
 
     setLocal(STORAGE_KEY_CURRENT_USER, loggedUser);
     window.dispatchEvent(new Event('auth-changed'));
-    window.dispatchEvent(new Event('storage-updated'));
     return loggedUser;
   }
 
@@ -1526,7 +1591,6 @@ export async function login(email: string, pass: string): Promise<User> {
   setActiveCondominiumId(user.condominiumId);
   setLocal(STORAGE_KEY_CURRENT_USER, user);
   window.dispatchEvent(new Event('auth-changed'));
-  window.dispatchEvent(new Event('storage-updated'));
   return user;
 }
 
@@ -1582,7 +1646,6 @@ export function setCurrentUser(user: User | null): void {
     localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
   }
   window.dispatchEvent(new Event('auth-changed'));
-  window.dispatchEvent(new Event('storage-updated'));
 }
 
 export function logout(): void {
@@ -1785,9 +1848,11 @@ export async function registrarEntregaMotorista(
   const nomeLimpo = input.nome.trim();
   const empresaLimpa = input.empresa.trim();
 
-  const motoristas = await getMotoristas();
+  const motoristas = getLocal<Motorista[]>(STORAGE_KEY_MOTORISTAS, []).filter(
+    (m) => m.condominiumId === condoId
+  );
   const existingIdx = motoristas.findIndex((m) => m.documentoNormalizado === norm);
-  const existing = existingIdx >= 0 ? motoristas[existingIdx] : null;
+  const existing = existingIdx >= 0 ? motoristas[existingIdx] : await consultarMotoristaPorDocumento(documentoLimpo);
   const isRecorrente = Boolean(existing);
 
   const motorista: Motorista = existing
@@ -1843,7 +1908,9 @@ export async function registrarEntregaMotorista(
     registradoPorNome: input.registradoPor.nome,
   };
 
-  const registros = await getRegistrosMotoristas();
+  const registros = getLocal<RegistroMotorista[]>(STORAGE_KEY_MOTORISTAS_REGISTROS, []).filter(
+    (r) => r.condominiumId === condoId
+  );
   registros.unshift(registro);
   setLocalForCondo(STORAGE_KEY_MOTORISTAS_REGISTROS, [], condoId, registros);
 

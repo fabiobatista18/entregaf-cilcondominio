@@ -145,19 +145,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
     loadEstrutura();
 
-    const handleStorageUpdate = () => loadEstrutura();
     const handleCondoUpdate = (e: any) => {
       if (e?.detail) {
         setCondominio(e.detail);
         setCodigoCondoInput(e.detail.codigoAcesso || '');
-      } else {
-        loadEstrutura();
       }
     };
-    window.addEventListener('storage-updated', handleStorageUpdate);
     window.addEventListener('condominio-updated', handleCondoUpdate);
     return () => {
-      window.removeEventListener('storage-updated', handleStorageUpdate);
       window.removeEventListener('condominio-updated', handleCondoUpdate);
     };
   }, []);

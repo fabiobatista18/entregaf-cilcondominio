@@ -65,20 +65,31 @@ export default function App() {
 
     initSession();
 
-    const handleStorageUpdate = () => {
+    const handleAuthChange = () => {
       const u = getCurrentUser();
-      setCurrentUser(u);
-      getCondominio().then(setCondominio);
+      setCurrentUser((prev) => {
+        if (prev?.id === u?.id && prev?.condominiumId === u?.condominiumId && prev?.role === u?.role) {
+          return prev;
+        }
+        return u;
+      });
+      if (u) {
+        getCondominio().then((c) => {
+          if (active) setCondominio(c);
+        });
+      }
     };
     const handleCondoUpdate = (e: any) => {
       if (e?.detail) setCondominio(e.detail);
-      else getCondominio().then(setCondominio);
+      else getCondominio().then((c) => {
+        if (active) setCondominio(c);
+      });
     };
-    window.addEventListener('storage-updated', handleStorageUpdate);
+    window.addEventListener('auth-changed', handleAuthChange);
     window.addEventListener('condominio-updated', handleCondoUpdate);
     return () => {
       active = false;
-      window.removeEventListener('storage-updated', handleStorageUpdate);
+      window.removeEventListener('auth-changed', handleAuthChange);
       window.removeEventListener('condominio-updated', handleCondoUpdate);
     };
   }, []);
