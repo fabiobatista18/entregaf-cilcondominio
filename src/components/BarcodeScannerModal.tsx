@@ -22,7 +22,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { Apartamento, Bloco, Condominio, User } from '../types';
-import { NovaEntregaInput, registrarNovaEntrega } from '../services/firebase';
+import {
+  BuscaApartamentoBancoResult,
+  NovaEntregaInput,
+  buscarApartamentoEMoradoresNoBanco,
+  getApartamentos,
+  getBlocos,
+  getMoradores,
+  registrarNovaEntrega,
+} from '../services/firebase';
 
 interface NativeDetectedBarcode {
   rawValue: string;
@@ -247,6 +255,12 @@ function buildWhatsAppUrl(phoneDigits: string, message: string): string {
 
 function triggerWhatsAppLink(url: string): void {
   try {
+    const opened = window.open(url, '_blank', 'noopener,noreferrer');
+    if (opened) return;
+  } catch {
+    // Fallback com link âncora
+  }
+  try {
     const link = document.createElement('a');
     link.href = url;
     link.target = '_blank';
@@ -258,6 +272,13 @@ function triggerWhatsAppLink(url: string): void {
   } catch {
     // Fallback disponível na tela de sucesso
   }
+}
+
+interface WhatsAppRecipientSummary {
+  nome: string;
+  telefone: string;
+  url: string;
+  message: string;
 }
 
 export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
@@ -281,6 +302,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [scanSuccessFlash, setScanSuccessFlash] = useState(false);
   const [focusPulse, setFocusPulse] = useState(false);
 
+  // Dados ao vivo do banco de dados (sincronizados ao acionar o leitor)
+  const [liveBlocos, setLiveBlocos] = useState<Bloco[]>(blocos);
+  const [liveApartamentos, setLiveApartamentos] = useState<Apartamento[]>(apartamentos);
+  const [liveMoradores, setLiveMoradores] = useState<User[]>(moradores);
+  const [isSearchingDb, setIsSearchingDb] = useState(false);
+  const [dbLookup, setDbLookup] = useState<
+    (BuscaApartamentoBancoResult & { queryNumero: string; queryBlocoId: string }) | null
+  >(null);
+
   // Dados do código lido e envio
   const [manualCodeInput, setManualCodeInput] = useState('');
   const [scannedCode, setScannedCode] = useState('');
@@ -296,12 +326,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [saveError, setSaveError] = useState('');
   const [savedSummary, setSavedSummary] = useState<{
     apartamentoNumero: string;
+    blocoNome?: string;
     moradorNome: string;
     empresa: string;
     codigoBarras: string;
     whatsappUrl?: string;
     whatsappPhone?: string;
     whatsappMessage?: string;
+    whatsappRecipients?: WhatsAppRecipientSummary[];
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -469,50 +501,53 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     await stopCamera();
     setScanSuccessFlash(false);
 
-    const parsed = parseBarcodeContent(clean, apartamentos, blocos);
+    const parsed = parseBarcodeContent(clean, liveApartamentos, liveBlocos);
     setScannedCode(clean);
     setAutoDetectedApto(parsed.autoDetectedApto);
     setApartamentoNumeroInput(parsed.apartamentoNumero);
 
     let resolvedBlocoId = selectedBlocoId;
     let matchedAptoObj: Apartamento | null = null;
+    let dbResForCode: BuscaApartamentoBancoResult | null = null;
 
     if (parsed.blocoNome) {
-      const matchedBloco = blocos.find(
+      const matchedBloco = liveBlocos.find(
         (b) => b.nome.toLowerCase() === parsed.blocoNome?.toLowerCase()
       );
       if (matchedBloco) {
         resolvedBlocoId = matchedBloco.id;
         setSelectedBlocoId(matchedBloco.id);
       }
-    } else if (parsed.apartamentoNumero) {
-      const matchedAptoAnyBloco = apartamentos.find(
-        (a) => a.numero.toLowerCase() === parsed.apartamentoNumero.toLowerCase()
-      );
-      if (matchedAptoAnyBloco) {
-        matchedAptoObj = matchedAptoAnyBloco;
-        if (matchedAptoAnyBloco.blocoId) {
-          resolvedBlocoId = matchedAptoAnyBloco.blocoId;
-          setSelectedBlocoId(matchedAptoAnyBloco.blocoId);
-        }
-      } else if (blocos.length > 0 && !selectedBlocoId) {
-        resolvedBlocoId = blocos[0].id;
-        setSelectedBlocoId(blocos[0].id);
-      }
-    } else if (blocos.length > 0 && !selectedBlocoId) {
-      resolvedBlocoId = blocos[0].id;
-      setSelectedBlocoId(blocos[0].id);
     }
 
-    if (parsed.apartamentoNumero && !matchedAptoObj) {
-      matchedAptoObj =
-        apartamentos.find(
-          (a) =>
-            a.numero.toLowerCase() === parsed.apartamentoNumero.toLowerCase() &&
-            (!resolvedBlocoId || a.blocoId === resolvedBlocoId)
-        ) ||
-        apartamentos.find((a) => a.numero.toLowerCase() === parsed.apartamentoNumero.toLowerCase()) ||
-        null;
+    // Busca direta no banco de dados pelo apartamento identificado no código
+    if (parsed.apartamentoNumero) {
+      setIsSearchingDb(true);
+      try {
+        dbResForCode = await buscarApartamentoEMoradoresNoBanco(
+          parsed.apartamentoNumero,
+          parsed.blocoNome ? resolvedBlocoId : undefined
+        );
+        if (dbResForCode.apartamento) {
+          matchedAptoObj = dbResForCode.apartamento;
+          if (dbResForCode.apartamento.blocoId && (parsed.blocoNome || dbResForCode.apartamentosEncontrados.length === 1)) {
+            resolvedBlocoId = dbResForCode.apartamento.blocoId;
+            setSelectedBlocoId(dbResForCode.apartamento.blocoId);
+          }
+          setDbLookup({
+            ...dbResForCode,
+            queryNumero: parsed.apartamentoNumero,
+            queryBlocoId: resolvedBlocoId,
+          });
+        }
+      } finally {
+        setIsSearchingDb(false);
+      }
+    }
+
+    if (!resolvedBlocoId && liveBlocos.length > 0) {
+      resolvedBlocoId = liveBlocos[0].id;
+      setSelectedBlocoId(liveBlocos[0].id);
     }
 
     const matchedPreset = EMPRESAS_RAPIDAS.find(
@@ -530,9 +565,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setObservacao('');
     setSaveError('');
 
-    if (parsed.autoDetectedApto && parsed.apartamentoNumero) {
+    const isBlocoAmbiguo =
+      !parsed.blocoNome &&
+      condominio?.possuiBlocos &&
+      (dbResForCode?.apartamentosEncontrados.length || 0) > 1;
+
+    if (parsed.autoDetectedApto && parsed.apartamentoNumero && !isBlocoAmbiguo) {
       await performAutoSave(parsed.apartamentoNumero, {
         matchedApto: matchedAptoObj,
+        moradoresOverride: dbResForCode?.moradores,
         empresaOverride: resolvedEmpresa,
         blocoIdOverride: resolvedBlocoId,
         codeOverride: clean,
@@ -782,8 +823,16 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     };
   }, [isOpen, step, facingMode]);
 
-  // Resetar estado ao abrir modal
+  // Manter dados sincronizados com props e atualizar do banco ao abrir o leitor
   useEffect(() => {
+    setLiveBlocos(blocos);
+    setLiveApartamentos(apartamentos);
+    setLiveMoradores(moradores);
+  }, [blocos, apartamentos, moradores]);
+
+  // Resetar estado e buscar blocos/aptos/moradores atualizados direto do banco de dados ao abrir modal
+  useEffect(() => {
+    let active = true;
     if (isOpen) {
       clearTypingTimer();
       hasDetectedRef.current = false;
@@ -794,43 +843,131 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       setScannedCode('');
       setApartamentoNumeroInput('');
       setAutoDetectedApto(false);
+      setDbLookup(null);
+      setIsSearchingDb(false);
       setSaveError('');
       setSavedSummary(null);
       if (blocos.length > 0) {
         setSelectedBlocoId(blocos[0].id);
       }
+
+      Promise.all([getBlocos(), getApartamentos(), getMoradores()])
+        .then(([freshBlocos, freshAptos, freshMoradores]) => {
+          if (!active) return;
+          if (freshBlocos.length > 0) {
+            setLiveBlocos(freshBlocos);
+            setSelectedBlocoId((prev) =>
+              prev && freshBlocos.some((b) => b.id === prev) ? prev : freshBlocos[0].id
+            );
+          }
+          setLiveApartamentos(freshAptos);
+          setLiveMoradores(freshMoradores);
+        })
+        .catch((err) => console.warn('Aviso ao atualizar cadastro ao abrir leitor:', err));
     } else {
       clearTypingTimer();
     }
-    return () => clearTypingTimer();
+    return () => {
+      active = false;
+      clearTypingTimer();
+    };
   }, [isOpen]);
 
-  // Apartamentos filtrados pelo bloco selecionado
-  const apartamentosFiltrados = useMemo(() => {
-    if (!condominio?.possuiBlocos || !selectedBlocoId) return apartamentos;
-    return apartamentos.filter((a) => a.blocoId === selectedBlocoId);
-  }, [apartamentos, selectedBlocoId, condominio]);
+  // Busca em tempo real no banco de dados quando digita apartamento ou troca de bloco na etapa CONFIRM
+  useEffect(() => {
+    if (!isOpen || step !== 'CONFIRM') return;
+    const rawNum = apartamentoNumeroInput.trim();
+    if (!rawNum) {
+      setDbLookup(null);
+      setIsSearchingDb(false);
+      return;
+    }
 
-  // Apartamento correspondente ao número digitado/selecionado
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsSearchingDb(true);
+      try {
+        const res = await buscarApartamentoEMoradoresNoBanco(rawNum, selectedBlocoId || undefined);
+        if (!cancelled) {
+          setDbLookup({
+            ...res,
+            queryNumero: rawNum,
+            queryBlocoId: selectedBlocoId || '',
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsSearchingDb(false);
+        }
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [apartamentoNumeroInput, selectedBlocoId, step, isOpen]);
+
+  const blocosOrdenados = useMemo(
+    () =>
+      [...liveBlocos].sort((a, b) =>
+        a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true, sensitivity: 'base' })
+      ),
+    [liveBlocos]
+  );
+
+  // Apartamentos filtrados pelo bloco selecionado (ordenados)
+  const apartamentosFiltrados = useMemo(() => {
+    const base =
+      !condominio?.possuiBlocos || !selectedBlocoId
+        ? liveApartamentos
+        : liveApartamentos.filter((a) => a.blocoId === selectedBlocoId);
+    return [...base].sort((a, b) =>
+      a.numero.localeCompare(b.numero, 'pt-BR', { numeric: true, sensitivity: 'base' })
+    );
+  }, [liveApartamentos, selectedBlocoId, condominio]);
+
+  // Apartamento correspondente (prioriza o resultado ao vivo do banco de dados)
   const apartamentoCorrespondente = useMemo(() => {
     const num = apartamentoNumeroInput.trim().toLowerCase();
     if (!num) return null;
+    if (
+      dbLookup &&
+      dbLookup.queryNumero.trim().toLowerCase() === num &&
+      dbLookup.queryBlocoId === (selectedBlocoId || '')
+    ) {
+      return dbLookup.apartamento;
+    }
     return (
       apartamentosFiltrados.find((a) => a.numero.toLowerCase() === num) ||
-      apartamentos.find((a) => a.numero.toLowerCase() === num) ||
+      liveApartamentos.find((a) => a.numero.toLowerCase() === num) ||
       null
     );
-  }, [apartamentoNumeroInput, apartamentosFiltrados, apartamentos]);
+  }, [apartamentoNumeroInput, selectedBlocoId, dbLookup, apartamentosFiltrados, liveApartamentos]);
 
-  // Moradores do apartamento correspondente
+  // Moradores do apartamento correspondente (prioriza a lista fresca buscada no banco)
   const moradoresDoApto = useMemo(() => {
+    const num = apartamentoNumeroInput.trim().toLowerCase();
+    if (
+      num &&
+      dbLookup &&
+      dbLookup.queryNumero.trim().toLowerCase() === num &&
+      dbLookup.queryBlocoId === (selectedBlocoId || '')
+    ) {
+      return dbLookup.moradores;
+    }
     if (!apartamentoCorrespondente) return [];
-    return moradores.filter((m) => m.apartamentoId === apartamentoCorrespondente.id);
-  }, [apartamentoCorrespondente, moradores]);
+    return liveMoradores.filter((m) => m.apartamentoId === apartamentoCorrespondente.id);
+  }, [apartamentoNumeroInput, selectedBlocoId, dbLookup, apartamentoCorrespondente, liveMoradores]);
 
   const moradorPrincipal = useMemo(() => {
     if (moradoresDoApto.length === 0) return null;
-    return moradoresDoApto.find((m) => m.isPrincipal) || moradoresDoApto[0];
+    return (
+      moradoresDoApto.find((m) => m.isPrincipal && formatWhatsAppNumber(m.telefone)) ||
+      moradoresDoApto.find((m) => m.isPrincipal) ||
+      moradoresDoApto.find((m) => Boolean(formatWhatsAppNumber(m.telefone))) ||
+      moradoresDoApto[0]
+    );
   }, [moradoresDoApto]);
 
   // Leitura por arquivo/imagem (nativo + ZXing fallback)
@@ -887,11 +1024,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     handleCodeDetected(manualCodeInput);
   };
 
-  // Salvamento automático no banco de dados assim que o apartamento for selecionado/digitado
+  // Busca no banco de dados + salvamento + notificação automática ao morador
   const performAutoSave = async (
     aptoNumRaw: string,
     opts?: {
       matchedApto?: Apartamento | null;
+      moradoresOverride?: User[];
       empresaOverride?: string;
       blocoIdOverride?: string;
       codeOverride?: string;
@@ -902,6 +1040,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
     clearTypingTimer();
     isAutoSavingRef.current = true;
+    setIsSaving(true);
+    setSaveError('');
 
     const activeBlocoId = opts?.blocoIdOverride ?? selectedBlocoId;
     const activeCode = opts?.codeOverride ?? scannedCode;
@@ -911,42 +1051,68 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         ? customEmpresa.trim() || 'Transportadora'
         : empresaEntrega);
 
-    const aptoResolved =
-      opts?.matchedApto !== undefined
-        ? opts.matchedApto
-        : apartamentos.find(
+    try {
+      let aptoResolved: Apartamento | null = opts?.matchedApto ?? null;
+      let moradoresResolved: User[] = opts?.moradoresOverride ?? [];
+
+      // Garante consulta real ao banco de dados para resolver apartamento + moradores atualizados
+      if (!aptoResolved || moradoresResolved.length === 0) {
+        const dbResult = await buscarApartamentoEMoradoresNoBanco(
+          aptoNumFinal,
+          aptoResolved?.blocoId || activeBlocoId || undefined
+        );
+        if (!aptoResolved && dbResult.apartamento) {
+          aptoResolved = dbResult.apartamento;
+        }
+        if (dbResult.moradores.length > 0) {
+          moradoresResolved = dbResult.moradores;
+        }
+      }
+
+      if (!aptoResolved) {
+        aptoResolved =
+          liveApartamentos.find(
             (a) =>
               a.numero.toLowerCase() === aptoNumFinal.toLowerCase() &&
               (!condominio?.possuiBlocos || !activeBlocoId || a.blocoId === activeBlocoId)
           ) ||
-          apartamentos.find((a) => a.numero.toLowerCase() === aptoNumFinal.toLowerCase()) ||
+          liveApartamentos.find((a) => a.numero.toLowerCase() === aptoNumFinal.toLowerCase()) ||
           null;
+      }
 
-    const moradoresResolved = aptoResolved
-      ? moradores.filter((m) => m.apartamentoId === aptoResolved.id)
-      : [];
-    const principalResolved =
-      moradoresResolved.find((m) => m.isPrincipal) || moradoresResolved[0] || null;
+      if (moradoresResolved.length === 0 && aptoResolved) {
+        moradoresResolved = liveMoradores.filter((m) => m.apartamentoId === aptoResolved?.id);
+      }
 
-    setIsSaving(true);
-    setSaveError('');
-
-    try {
-      const selectedBlocoObj = blocos.find((b) => b.id === activeBlocoId);
+      const selectedBlocoObj = liveBlocos.find((b) => b.id === (aptoResolved?.blocoId || activeBlocoId));
       const blocoIdFinal = aptoResolved?.blocoId || selectedBlocoObj?.id;
       const blocoNomeFinal = aptoResolved?.blocoNome || selectedBlocoObj?.nome;
+
+      const principalTagged = moradoresResolved.find((m) => m.isPrincipal);
+      const notifyOnlyPrincipal = condominio?.notifyMode === 'PRINCIPAL' && Boolean(principalTagged);
+      const moradoresParaNotificar = notifyOnlyPrincipal && principalTagged
+        ? [principalTagged]
+        : moradoresResolved;
+
+      const moradorComFone =
+        moradoresParaNotificar.find((m) => m.isPrincipal && formatWhatsAppNumber(m.telefone)) ||
+        moradoresParaNotificar.find((m) => Boolean(formatWhatsAppNumber(m.telefone))) ||
+        moradoresResolved.find((m) => Boolean(formatWhatsAppNumber(m.telefone))) ||
+        null;
+
+      const principalResolved = principalTagged || moradorComFone || moradoresResolved[0] || null;
       const moradorNomeFinal = principalResolved
         ? principalResolved.nome
         : `Morador do Apto ${aptoNumFinal}`;
 
       const payload: NovaEntregaInput = {
         apartamentoId: aptoResolved?.id || `apto_barcode_${aptoNumFinal}`,
-        apartamentoNumero: aptoNumFinal,
+        apartamentoNumero: aptoResolved?.numero || aptoNumFinal,
         blocoId: blocoIdFinal,
         blocoNome: blocoNomeFinal,
         moradorPrincipalNome: moradorNomeFinal,
-        moradorIds: moradoresResolved.map((m) => m.id),
-        moradorNomes: moradoresResolved.map((m) => m.nome),
+        moradorIds: moradoresParaNotificar.map((m) => m.id),
+        moradorNomes: moradoresParaNotificar.map((m) => m.nome),
         tipoEntrega: empresaFinal,
         empresaEntrega: empresaFinal,
         fotoUrl:
@@ -958,31 +1124,65 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         registradoPor: currentUser,
       };
 
-      const phoneDigits = formatWhatsAppNumber(principalResolved?.telefone);
-      const whatsappMsg = buildWhatsAppMessage(
-        moradorNomeFinal,
-        aptoNumFinal,
-        empresaFinal,
-        blocoNomeFinal
-      );
-      const whatsappUrl = phoneDigits ? buildWhatsAppUrl(phoneDigits, whatsappMsg) : undefined;
+      const whatsappRecipients: WhatsAppRecipientSummary[] = moradoresParaNotificar
+        .map((m) => {
+          const digits = formatWhatsAppNumber(m.telefone);
+          if (!digits) return null;
+          const msg = buildWhatsAppMessage(
+            m.nome,
+            aptoResolved?.numero || aptoNumFinal,
+            empresaFinal,
+            blocoNomeFinal
+          );
+          return {
+            nome: m.nome,
+            telefone: m.telefone,
+            message: msg,
+            url: buildWhatsAppUrl(digits, msg),
+          };
+        })
+        .filter((item): item is WhatsAppRecipientSummary => item !== null);
 
-      if (autoSendWhatsApp && whatsappUrl) {
-        triggerWhatsAppLink(whatsappUrl);
+      if (whatsappRecipients.length === 0 && moradorComFone) {
+        const digits = formatWhatsAppNumber(moradorComFone.telefone);
+        if (digits) {
+          const msg = buildWhatsAppMessage(
+            moradorComFone.nome,
+            aptoResolved?.numero || aptoNumFinal,
+            empresaFinal,
+            blocoNomeFinal
+          );
+          whatsappRecipients.push({
+            nome: moradorComFone.nome,
+            telefone: moradorComFone.telefone,
+            message: msg,
+            url: buildWhatsAppUrl(digits, msg),
+          });
+        }
       }
 
+      const primaryRecipient = whatsappRecipients[0];
+
+      // 1º Salva no banco de dados (entregas + notificações no app) antes de abrir WhatsApp
       await registrarNovaEntrega(payload);
       await onDeliverySaved();
 
+      // 2º Dispara o WhatsApp automático com a entrega já gravada no banco
+      if (autoSendWhatsApp && primaryRecipient?.url) {
+        triggerWhatsAppLink(primaryRecipient.url);
+      }
+
       setWhatsappCopied(false);
       setSavedSummary({
-        apartamentoNumero: aptoNumFinal,
+        apartamentoNumero: aptoResolved?.numero || aptoNumFinal,
+        blocoNome: blocoNomeFinal,
         moradorNome: moradorNomeFinal,
         empresa: empresaFinal,
         codigoBarras: activeCode,
-        whatsappUrl,
-        whatsappPhone: principalResolved?.telefone,
-        whatsappMessage: whatsappMsg,
+        whatsappUrl: primaryRecipient?.url,
+        whatsappPhone: primaryRecipient?.telefone,
+        whatsappMessage: primaryRecipient?.message,
+        whatsappRecipients,
       });
       setStep('SUCCESS');
     } catch (err) {
@@ -994,7 +1194,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Submissão direta via tecla Enter no campo de apartamento
+  // Submissão direta via tecla Enter ou botão Confirmar no formulário
   const handleSendToDatabase = async (e: React.FormEvent) => {
     e.preventDefault();
     const aptoNumFinal = apartamentoNumeroInput.trim();
@@ -1014,6 +1214,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setScannedCode('');
     setApartamentoNumeroInput('');
     setAutoDetectedApto(false);
+    setDbLookup(null);
+    setIsSearchingDb(false);
     setObservacao('');
     setSaveError('');
     setSavedSummary(null);
@@ -1295,13 +1497,13 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               </div>
 
               {/* Bloco (se houver) */}
-              {condominio?.possuiBlocos && blocos.length > 0 && (
+              {condominio?.possuiBlocos && blocosOrdenados.length > 0 && (
                 <div>
                   <label className="block text-xs font-bold text-neutral-700 uppercase mb-1.5">
                     Bloco
                   </label>
                   <div className="flex flex-wrap gap-2">
-                    {blocos.map((b) => (
+                    {blocosOrdenados.map((b) => (
                       <button
                         key={b.id}
                         type="button"
@@ -1338,22 +1540,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   type="text"
                   value={apartamentoNumeroInput}
                   onChange={(e) => {
-                    const val = e.target.value;
-                    setApartamentoNumeroInput(val);
+                    setApartamentoNumeroInput(e.target.value);
                     setAutoDetectedApto(false);
-                    clearTypingTimer();
-                    if (val.trim()) {
-                      manualTypingTimerRef.current = setTimeout(() => {
-                        performAutoSave(val);
-                      }, 1100);
-                    }
                   }}
-                  placeholder="Digite ou toque no apartamento (salva automático)"
+                  placeholder="Digite o nº ou toque no apartamento abaixo"
                   className="w-full px-4 py-3 bg-white border border-blue-300 rounded-xl text-lg font-extrabold text-neutral-900 focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   required
                 />
 
-                {/* Botões rápidos dos apartamentos cadastrados — salva automaticamente ao tocar */}
+                {/* Botões rápidos dos apartamentos cadastrados — salva e envia automático ao tocar */}
                 {apartamentosFiltrados.length > 0 && (
                   <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5 max-h-32 overflow-y-auto pt-1">
                     {apartamentosFiltrados.map((apto) => {
@@ -1369,7 +1564,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                             setAutoDetectedApto(false);
                             performAutoSave(apto.numero, { matchedApto: apto });
                           }}
-                          className={`py-2 px-2 rounded-xl border text-xs font-bold transition-all ${
+                          className={`py-2 px-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                             isSelected
                               ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
                               : 'bg-white text-neutral-800 border-neutral-200 hover:border-blue-400 hover:bg-blue-50'
@@ -1382,66 +1577,83 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   </div>
                 )}
 
-                {/* Morador identificado + WhatsApp automático do dono do apartamento */}
+                {/* Morador identificado no banco de dados + WhatsApp automático */}
                 {apartamentoNumeroInput.trim() && (
                   <div className="bg-white border border-blue-200 rounded-xl p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                          <UserIcon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-[11px] text-neutral-500 font-medium">
-                            {apartamentoCorrespondente ? 'Dono / Morador Vinculado' : 'Apartamento informado'}
-                          </div>
-                          <div className="text-xs font-bold text-neutral-900 truncate">
-                            {moradorPrincipal
-                              ? moradorPrincipal.nome
-                              : `Morador do Apto ${apartamentoNumeroInput.trim()}`}
-                          </div>
-                        </div>
-                      </div>
-
-                      {moradorPrincipal?.telefone && (
-                        <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg shrink-0 flex items-center gap-1">
-                          <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                          {moradorPrincipal.telefone}
-                        </span>
-                      )}
-                    </div>
-
-                    {moradorPrincipal?.telefone ? (
-                      <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-2.5 space-y-1.5">
-                        <label className="flex items-center justify-between gap-2 cursor-pointer">
-                          <span className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
-                            <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                            Enviar aviso automático no WhatsApp ao salvar
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={autoSendWhatsApp}
-                            onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
-                            className="w-4 h-4 accent-emerald-600 rounded"
-                          />
-                        </label>
-                        {autoSendWhatsApp && (
-                          <p className="text-[11px] text-emerald-800 italic leading-relaxed bg-white/80 rounded-lg p-2 border border-emerald-100">
-                            "{buildWhatsAppMessage(
-                              moradorPrincipal.nome,
-                              apartamentoNumeroInput.trim(),
-                              empresaEntrega === 'Outra'
-                                ? customEmpresa.trim() || 'Transportadora'
-                                : empresaEntrega,
-                              apartamentoCorrespondente?.blocoNome ||
-                                blocos.find((b) => b.id === selectedBlocoId)?.nome
-                            )}"
-                          </p>
-                        )}
+                    {isSearchingDb ? (
+                      <div className="flex items-center gap-2 text-xs text-blue-700 font-semibold">
+                        <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                        <span>Buscando apartamento e morador no banco de dados...</span>
                       </div>
                     ) : (
-                      <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                        Nenhum telefone/WhatsApp cadastrado pelo síndico para este apartamento.
-                      </div>
+                      <>
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                                apartamentoCorrespondente
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-amber-100 text-amber-700'
+                              }`}
+                            >
+                              <UserIcon className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[11px] text-neutral-500 font-medium">
+                                {apartamentoCorrespondente
+                                  ? `Encontrado no banco${apartamentoCorrespondente.blocoNome ? ` • ${apartamentoCorrespondente.blocoNome}` : ''}`
+                                  : 'Apartamento não cadastrado neste bloco'}
+                              </div>
+                              <div className="text-xs font-bold text-neutral-900 truncate">
+                                {moradorPrincipal
+                                  ? moradorPrincipal.nome
+                                  : `Morador do Apto ${apartamentoNumeroInput.trim()}`}
+                              </div>
+                            </div>
+                          </div>
+
+                          {moradorPrincipal?.telefone && (
+                            <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg shrink-0 flex items-center gap-1">
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                              {moradorPrincipal.telefone}
+                            </span>
+                          )}
+                        </div>
+
+                        {moradorPrincipal?.telefone ? (
+                          <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-2.5 space-y-1.5">
+                            <label className="flex items-center justify-between gap-2 cursor-pointer">
+                              <span className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
+                                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                                Enviar aviso automático no WhatsApp ao salvar
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={autoSendWhatsApp}
+                                onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
+                                className="w-4 h-4 accent-emerald-600 rounded"
+                              />
+                            </label>
+                            {autoSendWhatsApp && (
+                              <p className="text-[11px] text-emerald-800 italic leading-relaxed bg-white/80 rounded-lg p-2 border border-emerald-100">
+                                "{buildWhatsAppMessage(
+                                  moradorPrincipal.nome,
+                                  apartamentoCorrespondente?.numero || apartamentoNumeroInput.trim(),
+                                  empresaEntrega === 'Outra'
+                                    ? customEmpresa.trim() || 'Transportadora'
+                                    : empresaEntrega,
+                                  apartamentoCorrespondente?.blocoNome ||
+                                    liveBlocos.find((b) => b.id === selectedBlocoId)?.nome
+                                )}"
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                            Nenhum telefone/WhatsApp cadastrado para este apartamento no banco.
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -1502,21 +1714,23 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 </div>
               )}
 
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-center gap-2 text-center">
+              <button
+                type="submit"
+                disabled={!apartamentoNumeroInput.trim() || isSaving || isSearchingDb}
+                className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-2xl text-sm font-bold flex items-center justify-center gap-2 shadow-md cursor-pointer transition-colors"
+              >
                 {isSaving ? (
                   <>
-                    <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin shrink-0" />
-                    <span>Salvando automaticamente no banco de dados e preparando WhatsApp...</span>
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
+                    <span>Salvando e notificando morador...</span>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>
-                      Salvamento automático ativo: toque no número do apartamento ou termine de digitar para salvar na hora.
-                    </span>
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Confirmar, Salvar e Notificar Morador</span>
                   </>
                 )}
-              </div>
+              </button>
             </form>
           )}
 
@@ -1542,7 +1756,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-neutral-500">Apartamento:</span>
                   <span className="font-extrabold text-sm text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-lg border border-blue-200">
-                    Apto {savedSummary.apartamentoNumero}
+                    {savedSummary.blocoNome ? `${savedSummary.blocoNome} • ` : ''}Apto {savedSummary.apartamentoNumero}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1604,6 +1818,27 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                       )}
                     </button>
                   </div>
+                  {savedSummary.whatsappRecipients && savedSummary.whatsappRecipients.length > 1 && (
+                    <div className="pt-2 border-t border-emerald-200/70 space-y-1.5">
+                      <span className="text-[11px] font-bold text-emerald-900 block">
+                        Outros moradores vinculados ao apartamento:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {savedSummary.whatsappRecipients.slice(1).map((rec) => (
+                          <a
+                            key={`${rec.nome}-${rec.telefone}`}
+                            href={rec.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="py-1.5 px-2.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            {rec.nome}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

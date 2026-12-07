@@ -775,6 +775,98 @@ export async function deleteApartamento(id: string): Promise<void> {
   }
 }
 
+export interface BuscaApartamentoBancoResult {
+  apartamento: Apartamento | null;
+  apartamentosEncontrados: Apartamento[];
+  moradores: User[];
+  origem: 'BANCO' | 'CACHE';
+}
+
+export async function buscarApartamentoEMoradoresNoBanco(
+  apartamentoNumero: string,
+  blocoId?: string
+): Promise<BuscaApartamentoBancoResult> {
+  const condoId = getActiveCondominiumId();
+  const raw = apartamentoNumero.trim();
+  const normalized = raw.replace(/^(?:apartamento|apto?|unidade|unid)\.?\s*[:#\-_]?\s*/i, '').trim();
+  if (!normalized) {
+    return { apartamento: null, apartamentosEncontrados: [], moradores: [], origem: 'CACHE' };
+  }
+
+  const candidateNums = Array.from(new Set([normalized, raw].filter(Boolean)));
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      let aptosQuery = supabase
+        .from('apartamentos')
+        .select('*')
+        .eq('condominium_id', condoId);
+
+      if (candidateNums.length === 1) {
+        aptosQuery = aptosQuery.ilike('numero', candidateNums[0]);
+      } else {
+        aptosQuery = aptosQuery.or(candidateNums.map((n) => `numero.ilike.${n}`).join(','));
+      }
+
+      const { data: aptosData, error: aptosErr } = await aptosQuery;
+      if (!aptosErr && Array.isArray(aptosData)) {
+        const encontrados = aptosData.map(mapApartamentoFromDb);
+        const escolhido =
+          (blocoId ? encontrados.find((a) => a.blocoId === blocoId) : undefined) ||
+          (encontrados.length === 1 ? encontrados[0] : undefined) ||
+          encontrados[0] ||
+          null;
+
+        if (!escolhido) {
+          return { apartamento: null, apartamentosEncontrados: [], moradores: [], origem: 'BANCO' };
+        }
+
+        const { data: usersData, error: usersErr } = await supabase
+          .from('usuarios')
+          .select('*')
+          .eq('condominium_id', condoId)
+          .eq('role', 'MORADOR')
+          .eq('status', 'ATIVO')
+          .eq('apartamento_id', escolhido.id);
+
+        const moradores = !usersErr && Array.isArray(usersData) ? usersData.map(mapUsuarioFromDb) : [];
+        return {
+          apartamento: escolhido,
+          apartamentosEncontrados: encontrados,
+          moradores,
+          origem: 'BANCO',
+        };
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar apartamento e moradores no banco:', err);
+    }
+  }
+
+  const localAptos = getLocal<Apartamento[]>(STORAGE_KEY_APTOS, INITIAL_APTOS).filter(
+    (a) =>
+      a.condominiumId === condoId &&
+      candidateNums.some((n) => a.numero.trim().toLowerCase() === n.toLowerCase())
+  );
+  const escolhidoLocal =
+    (blocoId ? localAptos.find((a) => a.blocoId === blocoId) : undefined) || localAptos[0] || null;
+  const localMoradores = escolhidoLocal
+    ? getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
+        (u) =>
+          u.condominiumId === condoId &&
+          u.role === 'MORADOR' &&
+          u.status === 'ATIVO' &&
+          u.apartamentoId === escolhidoLocal.id
+      )
+    : [];
+
+  return {
+    apartamento: escolhidoLocal,
+    apartamentosEncontrados: localAptos,
+    moradores: localMoradores,
+    origem: 'CACHE',
+  };
+}
+
 // ============================================================================
 // API DE USUÁRIOS (ADMIN, PORTEIRO, MORADOR) - ISOLADA POR CONDOMÍNIO
 // ============================================================================
