@@ -26,6 +26,7 @@ import {
   BuscaApartamentoBancoResult,
   NovaEntregaInput,
   buscarApartamentoEMoradoresNoBanco,
+  buscarContextoPorCodigoBarrasNoBanco,
   getApartamentos,
   getBlocos,
   getMoradores,
@@ -121,88 +122,347 @@ function playScanBeep() {
   }
 }
 
+const DEFAULT_DELIVERY_PHOTO =
+  'https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=800&auto=format&fit=crop&q=80';
+
+function captureVideoSnapshot(videoEl: HTMLVideoElement | null): string | null {
+  try {
+    if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) {
+      return null;
+    }
+    const maxW = 480;
+    const scale = Math.min(1, maxW / videoEl.videoWidth);
+    const targetW = Math.max(160, Math.round(videoEl.videoWidth * scale));
+    const targetH = Math.max(120, Math.round(videoEl.videoHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/jpeg', 0.52);
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function isPureCarrierTrackingCode(code: string): boolean {
+  const c = code.trim();
+  return (
+    /^[A-Z]{2}\d{9}[A-Z]{2}$/i.test(c) ||
+    /^(?:BR|SPX|SHP|MEL|MLB|TBA|AMZ|MAG|MGL|GSH|SHN|JD|LG|LGI)[A-Z0-9]{6,}$/i.test(c) ||
+    /^\d{10,22}$/.test(c)
+  );
+}
+
+function getBlockShortAliases(blocoNome: string): string[] {
+  const norm = normalizeSearchText(blocoNome);
+  const stripped = norm.replace(/^(?:bloco|bl|torre|edificio|ed|quadra|qd|ala|modulo)\s*/i, '').trim();
+  const aliases = new Set<string>([norm]);
+  if (stripped && /^[a-z0-9]{1,6}$/i.test(stripped)) {
+    aliases.add(stripped);
+    aliases.add(`bl${stripped}`);
+    aliases.add(`b${stripped}`);
+    if (/torre/i.test(norm)) {
+      aliases.add(`t${stripped}`);
+    }
+  }
+  return Array.from(aliases).filter(Boolean);
+}
+
+function findMatchingBlockInText(text: string, blocos: Bloco[]): Bloco | undefined {
+  if (!text || blocos.length === 0) return undefined;
+  const normText = normalizeSearchText(text);
+
+  // 1) Nome completo do bloco (ex: "bloco 11", "Bloco A", "Torre 2")
+  for (const b of blocos) {
+    const bNorm = normalizeSearchText(b.nome);
+    const escaped = bNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(normText)) {
+      return b;
+    }
+  }
+
+  // 2) Abreviações explícitas (ex: "BL11", "B11", "BL 11", "TORRE 2", "T2")
+  for (const b of blocos) {
+    const bNorm = normalizeSearchText(b.nome);
+    const stripped = bNorm.replace(/^(?:bloco|bl|torre|edificio|ed|quadra|qd|ala|modulo)\s*/i, '').trim();
+    if (!stripped) continue;
+    const esc = stripped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const explicitAliasRegex = new RegExp(
+      `(?:^|[^a-z0-9])(?:bloco|bl|b|torre|t)[\\s\\-_:.=]*${esc}(?:$|[^a-z0-9])`,
+      'i'
+    );
+    if (explicitAliasRegex.test(normText)) {
+      return b;
+    }
+  }
+
+  return undefined;
+}
+
 interface ParsedBarcodeInfo {
   apartamentoNumero: string;
+  blocoId?: string;
   blocoNome?: string;
   empresa: string;
   autoDetectedApto: boolean;
+  matchedMorador?: User;
+  detectionSource:
+    | 'JSON'
+    | 'URL'
+    | 'BLOCK_COMBO'
+    | 'LABEL'
+    | 'EXACT_APTO'
+    | 'RESIDENT'
+    | 'TRACKING_ONLY';
 }
 
 function parseBarcodeContent(
   rawCode: string,
   apartamentos: Apartamento[],
-  blocos: Bloco[]
+  blocos: Bloco[],
+  moradores: User[] = []
 ): ParsedBarcodeInfo {
   const code = rawCode.trim();
+  const normCode = normalizeSearchText(code);
   let detectedApto = '';
+  let detectedBlocoId: string | undefined;
   let detectedBloco: string | undefined;
   let detectedEmpresa = '';
   let autoDetectedApto = false;
+  let matchedMorador: User | undefined;
+  let detectionSource: ParsedBarcodeInfo['detectionSource'] = 'TRACKING_ONLY';
+  let hintMoradorText = '';
+  let hintPhoneDigits = '';
+
+  const assignBlockByNameOrId = (rawBlock: string) => {
+    const clean = rawBlock.trim();
+    if (!clean) return;
+    const byId = blocos.find((b) => b.id === clean);
+    if (byId) {
+      detectedBlocoId = byId.id;
+      detectedBloco = byId.nome;
+      return;
+    }
+    const matched =
+      blocos.find((b) => normalizeSearchText(b.nome) === normalizeSearchText(clean)) ||
+      findMatchingBlockInText(clean, blocos) ||
+      blocos.find((b) => getBlockShortAliases(b.nome).includes(normalizeSearchText(clean)));
+    if (matched) {
+      detectedBlocoId = matched.id;
+      detectedBloco = matched.nome;
+    } else {
+      detectedBloco = clean;
+    }
+  };
 
   // 1. Tentar interpretar se for JSON (ex: QR Code estruturado)
   if (code.startsWith('{') && code.endsWith('}')) {
     try {
       const parsed = JSON.parse(code) as Record<string, unknown>;
-      const rawApto = parsed.apto ?? parsed.apartamento ?? parsed.numero ?? parsed.unidade;
-      if (rawApto !== undefined && rawApto !== null) {
+      const rawApto =
+        parsed.apto ?? parsed.apartamento ?? parsed.ap ?? parsed.numero ?? parsed.unidade ?? parsed.casa ?? parsed.sala;
+      if (rawApto !== undefined && rawApto !== null && String(rawApto).trim()) {
         detectedApto = String(rawApto).trim();
         autoDetectedApto = true;
+        detectionSource = 'JSON';
       }
-      if (parsed.bloco) detectedBloco = String(parsed.bloco).trim();
-      if (parsed.empresa || parsed.transportadora) {
-        detectedEmpresa = String(parsed.empresa || parsed.transportadora).trim();
+      const rawBloco = parsed.blocoId ?? parsed.bloco_id ?? parsed.blocoNome ?? parsed.bloco ?? parsed.torre;
+      if (rawBloco !== undefined && rawBloco !== null && String(rawBloco).trim()) {
+        assignBlockByNameOrId(String(rawBloco));
+      }
+      const rawEmp = parsed.empresa ?? parsed.transportadora ?? parsed.loja ?? parsed.carrier;
+      if (rawEmp !== undefined && rawEmp !== null && String(rawEmp).trim()) {
+        detectedEmpresa = String(rawEmp).trim();
+      }
+      const rawMor = parsed.morador ?? parsed.destinatario ?? parsed.nome ?? parsed.recipient;
+      if (rawMor !== undefined && rawMor !== null && String(rawMor).trim()) {
+        hintMoradorText = String(rawMor).trim();
+      }
+      const rawFone = parsed.telefone ?? parsed.celular ?? parsed.whatsapp ?? parsed.phone;
+      if (rawFone !== undefined && rawFone !== null) {
+        hintPhoneDigits = String(rawFone).replace(/\D/g, '');
       }
     } catch {
-      // Segue para análise textual
+      // Segue para análise URL/textual
     }
   }
 
-  // 2. Detectar padrão explícito de apartamento no código/texto (ex: APTO:102, AP-201, UNIDADE 103)
+  // 2. Tentar interpretar URL / Query String (ex: https://...?apto=102&bloco=11 ou apto=102)
+  if (!detectedApto && (code.includes('=') || /^https?:\/\//i.test(code))) {
+    try {
+      const queryPart = code.includes('?') ? code.split('?').slice(1).join('?') : code;
+      const params = new URLSearchParams(queryPart);
+      const qApto =
+        params.get('apto') ||
+        params.get('apartamento') ||
+        params.get('ap') ||
+        params.get('unidade') ||
+        params.get('casa') ||
+        params.get('numero');
+      const qBloco = params.get('bloco') || params.get('blocoId') || params.get('torre');
+      const qEmp = params.get('empresa') || params.get('transportadora') || params.get('loja');
+      const qMor = params.get('morador') || params.get('destinatario') || params.get('nome');
+      const qFone = params.get('telefone') || params.get('whatsapp') || params.get('celular');
+
+      if (qBloco) assignBlockByNameOrId(qBloco);
+      if (qEmp) detectedEmpresa = qEmp.trim();
+      if (qMor) hintMoradorText = qMor.trim();
+      if (qFone) hintPhoneDigits = qFone.replace(/\D/g, '');
+
+      if (qApto && qApto.trim()) {
+        detectedApto = qApto.trim();
+        autoDetectedApto = true;
+        detectionSource = 'URL';
+      } else if (/^https?:\/\//i.test(code)) {
+        const pathMatch = code.match(/\/(?:apto?|apartamento|unidade)\/([0-9]{1,4}[a-zA-Z]?)(?:[/?#]|$)/i);
+        if (pathMatch?.[1]) {
+          detectedApto = pathMatch[1].toUpperCase();
+          autoDetectedApto = true;
+          detectionSource = 'URL';
+        }
+      }
+    } catch {
+      // Ignora URL malformada
+    }
+  }
+
+  // 3. Detectar bloco explícito no texto se ainda não encontrado
+  if (!detectedBloco && blocos.length > 0) {
+    const matchedBlock = findMatchingBlockInText(code, blocos);
+    if (matchedBlock) {
+      detectedBlocoId = matchedBlock.id;
+      detectedBloco = matchedBlock.nome;
+    }
+  }
+
+  // 4. Detectar combinação Bloco + Apartamento (ex: BL11-101, 11-101, 11/101, A-101, TORRE2-304)
+  if (!detectedApto && blocos.length > 0) {
+    for (const b of blocos) {
+      const aliases = getBlockShortAliases(b.nome);
+      for (const alias of aliases) {
+        if (!alias) continue;
+        const escAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const comboRegex = new RegExp(
+          `(?:^|[^a-z0-9])${escAlias}\\s*(?:[-_/|:\\s]|apto?|ap\\.?)+\\s*([0-9]{1,4}[a-zA-Z]?)(?:$|[^a-z0-9])`,
+          'i'
+        );
+        const comboMatch = normCode.match(comboRegex);
+        if (comboMatch?.[1]) {
+          const candNum = comboMatch[1].toUpperCase();
+          const candStripped = /^\d+$/.test(candNum) ? String(Number(candNum)) : candNum;
+          const existsInBlock = apartamentos.some(
+            (a) =>
+              a.blocoId === b.id &&
+              (a.numero.toLowerCase() === candNum.toLowerCase() ||
+                a.numero.toLowerCase() === candStripped.toLowerCase())
+          );
+          if (existsInBlock || !/^\d+$/.test(alias) || code.includes('-') || code.includes('/')) {
+            detectedBlocoId = b.id;
+            detectedBloco = b.nome;
+            detectedApto = candNum;
+            autoDetectedApto = true;
+            detectionSource = 'BLOCK_COMBO';
+            break;
+          }
+        }
+      }
+      if (detectedApto) break;
+    }
+  }
+
+  // 5. Detectar padrão explícito de apartamento no código/texto (ex: APTO:102, AP.201, UNIDADE 103, CASA 12)
   if (!detectedApto) {
-    const explicitMatch = code.match(/(?:apartamento|apto?|unidade|unid)\s*[:#\-_]?\s*([0-9]{1,4}[a-zA-Z]?)/i);
+    const explicitMatch = code.match(
+      /\b(?:apartamento|apto?|apt|unidade|unid|casa|sala|lote)\.?\s*[:#\-_.=]?\s*([0-9]{1,4}[a-zA-Z]?)\b/i
+    );
     if (explicitMatch?.[1]) {
       detectedApto = explicitMatch[1].toUpperCase();
       autoDetectedApto = true;
+      detectionSource = 'LABEL';
     }
   }
 
-  // 3. Detectar bloco explícito se houver
-  if (!detectedBloco && blocos.length > 0) {
-    for (const b of blocos) {
-      const escaped = b.nome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(escaped, 'i').test(code)) {
-        detectedBloco = b.nome;
-        break;
-      }
-    }
-  }
-
-  // 4. Se o próprio código (ou trecho separado por delimitadores) corresponder exatamente a um apartamento cadastrado
+  // 6. Se o próprio código (ou trecho separado por delimitadores) corresponder exatamente a um apartamento cadastrado
   if (!detectedApto) {
+    const strippedCode = /^\d+$/.test(code) ? String(Number(code)) : code;
     const exactMatch = apartamentos.find(
-      (a) => a.numero.toLowerCase() === code.toLowerCase()
+      (a) =>
+        a.numero.toLowerCase() === code.toLowerCase() ||
+        a.numero.toLowerCase() === strippedCode.toLowerCase()
     );
     if (exactMatch) {
       detectedApto = exactMatch.numero;
+      detectedBlocoId = detectedBlocoId || exactMatch.blocoId;
       detectedBloco = detectedBloco || exactMatch.blocoNome;
       autoDetectedApto = true;
-    } else {
+      detectionSource = 'EXACT_APTO';
+    } else if (!isPureCarrierTrackingCode(code)) {
       const tokens = code.split(/[\s\-_|/;:,]+/).filter(Boolean);
       for (const token of tokens) {
+        const strippedToken = /^\d+$/.test(token) ? String(Number(token)) : token;
         const matched = apartamentos.find(
-          (a) => a.numero.toLowerCase() === token.toLowerCase()
+          (a) =>
+            (!detectedBlocoId || a.blocoId === detectedBlocoId) &&
+            (a.numero.toLowerCase() === token.toLowerCase() ||
+              a.numero.toLowerCase() === strippedToken.toLowerCase())
         );
         if (matched) {
           detectedApto = matched.numero;
+          detectedBlocoId = detectedBlocoId || matched.blocoId;
           detectedBloco = detectedBloco || matched.blocoNome;
           autoDetectedApto = true;
+          detectionSource = 'EXACT_APTO';
           break;
         }
       }
     }
   }
 
-  // 5. Identificar transportadora automaticamente pelo padrão do código de rastreio
+  // 7. Se não encontrou nº de apartamento explícito, tentar identificar morador (nome ou telefone) dentro do QR/etiqueta
+  if (!detectedApto && moradores.length > 0) {
+    const codeDigits = code.replace(/\D/g, '');
+    const searchNameTarget = normalizeSearchText(hintMoradorText || code);
+
+    for (const m of moradores) {
+      if (m.status !== 'ATIVO' || !m.apartamentoId) continue;
+
+      const moradorPhoneDigits = (m.telefone || '').replace(/\D/g, '');
+      const phoneTail = moradorPhoneDigits.length >= 8 ? moradorPhoneDigits.slice(-8) : '';
+      const matchedByPhone =
+        Boolean(phoneTail) &&
+        ((hintPhoneDigits && hintPhoneDigits.includes(phoneTail)) ||
+          (codeDigits.length >= 8 && codeDigits.length <= 40 && codeDigits.includes(phoneTail)));
+
+      const moradorNameNorm = normalizeSearchText(m.nome || '');
+      const matchedByName =
+        moradorNameNorm.length >= 6 && searchNameTarget.includes(moradorNameNorm);
+
+      if (matchedByPhone || matchedByName) {
+        const aptoDoMorador = apartamentos.find((a) => a.id === m.apartamentoId);
+        if (aptoDoMorador) {
+          matchedMorador = m;
+          detectedApto = aptoDoMorador.numero;
+          detectedBlocoId = detectedBlocoId || aptoDoMorador.blocoId;
+          detectedBloco = detectedBloco || aptoDoMorador.blocoNome;
+          autoDetectedApto = true;
+          detectionSource = 'RESIDENT';
+          break;
+        }
+      }
+    }
+  }
+
+  // 8. Identificar transportadora automaticamente pelo padrão do código de rastreio
   if (!detectedEmpresa) {
     if (/^[A-Z]{2}\d{9}[A-Z]{2}$/i.test(code)) {
       detectedEmpresa = 'Correios';
@@ -214,6 +474,10 @@ function parseBarcodeContent(
       detectedEmpresa = 'Amazon';
     } else if (/^(MAG|MGL)/i.test(code)) {
       detectedEmpresa = 'Magazine Luiza';
+    } else if (/^(GSH|SHN)/i.test(code)) {
+      detectedEmpresa = 'Shein';
+    } else if (/^(JD|1008\d{6,}|LG|LGI)/i.test(code)) {
+      detectedEmpresa = 'Transportadora';
     } else {
       detectedEmpresa = 'Transportadora';
     }
@@ -221,9 +485,12 @@ function parseBarcodeContent(
 
   return {
     apartamentoNumero: detectedApto,
+    blocoId: detectedBlocoId,
     blocoNome: detectedBloco,
     empresa: detectedEmpresa,
     autoDetectedApto,
+    matchedMorador,
+    detectionSource,
   };
 }
 
@@ -253,10 +520,10 @@ function buildWhatsAppUrl(phoneDigits: string, message: string): string {
   return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`;
 }
 
-function triggerWhatsAppLink(url: string): void {
+function triggerWhatsAppLink(url: string): boolean {
   try {
     const opened = window.open(url, '_blank', 'noopener,noreferrer');
-    if (opened) return;
+    if (opened) return true;
   } catch {
     // Fallback com link âncora
   }
@@ -272,6 +539,7 @@ function triggerWhatsAppLink(url: string): void {
   } catch {
     // Fallback disponível na tela de sucesso
   }
+  return false;
 }
 
 interface WhatsAppRecipientSummary {
@@ -315,6 +583,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [manualCodeInput, setManualCodeInput] = useState('');
   const [scannedCode, setScannedCode] = useState('');
   const [autoDetectedApto, setAutoDetectedApto] = useState(false);
+  const [scanGuidanceNote, setScanGuidanceNote] = useState<string | null>(null);
   const [selectedBlocoId, setSelectedBlocoId] = useState<string>('');
   const [apartamentoNumeroInput, setApartamentoNumeroInput] = useState('');
   const [empresaEntrega, setEmpresaEntrega] = useState('Transportadora');
@@ -333,6 +602,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     whatsappUrl?: string;
     whatsappPhone?: string;
     whatsappMessage?: string;
+    whatsappAutoOpened?: boolean;
     whatsappRecipients?: WhatsAppRecipientSummary[];
   } | null>(null);
 
@@ -345,6 +615,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const cameraSessionRef = useRef(0);
   const torchOnRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const apartamentoInputRef = useRef<HTMLInputElement | null>(null);
+  const capturedPhotoRef = useRef<string | null>(null);
   const hasDetectedRef = useRef(false);
   const isAutoSavingRef = useRef(false);
   const manualTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -480,7 +752,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   };
 
-  // Processar código lido (câmera, imagem ou leitor USB/manual)
+  // Processar código lido (câmera, imagem ou leitor USB/manual) enquanto bipa -> buscar no banco -> enviar automático
   const handleCodeDetected = async (rawCode: string) => {
     const clean = rawCode.trim();
     if (!clean || hasDetectedRef.current) return;
@@ -497,22 +769,28 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
     }
 
-    await new Promise((resolve) => window.setTimeout(resolve, 140));
+    // Captura uma foto leve da etiqueta enquanto a câmera ainda está ativa no instante do bipe
+    capturedPhotoRef.current = captureVideoSnapshot(videoRef.current);
+
+    await new Promise((resolve) => window.setTimeout(resolve, 110));
     await stopCamera();
     setScanSuccessFlash(false);
 
-    const parsed = parseBarcodeContent(clean, liveApartamentos, liveBlocos);
+    const parsed = parseBarcodeContent(clean, liveApartamentos, liveBlocos, liveMoradores);
+    let resolvedAptoNum = parsed.apartamentoNumero;
+    let resolvedAutoDetected = parsed.autoDetectedApto;
+    let resolvedBlocoNome = parsed.blocoNome;
+    let resolvedBlocoId = parsed.blocoId || selectedBlocoId;
+    let resolvedEmpresaRaw = parsed.empresa;
+
     setScannedCode(clean);
-    setAutoDetectedApto(parsed.autoDetectedApto);
-    setApartamentoNumeroInput(parsed.apartamentoNumero);
+    setScanGuidanceNote(null);
 
-    let resolvedBlocoId = selectedBlocoId;
-    let matchedAptoObj: Apartamento | null = null;
-    let dbResForCode: BuscaApartamentoBancoResult | null = null;
-
-    if (parsed.blocoNome) {
+    if (resolvedBlocoId) {
+      setSelectedBlocoId(resolvedBlocoId);
+    } else if (resolvedBlocoNome) {
       const matchedBloco = liveBlocos.find(
-        (b) => b.nome.toLowerCase() === parsed.blocoNome?.toLowerCase()
+        (b) => normalizeSearchText(b.nome) === normalizeSearchText(resolvedBlocoNome || '')
       );
       if (matchedBloco) {
         resolvedBlocoId = matchedBloco.id;
@@ -520,30 +798,56 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       }
     }
 
-    // Busca direta no banco de dados pelo apartamento identificado no código
-    if (parsed.apartamentoNumero) {
-      setIsSearchingDb(true);
-      try {
-        dbResForCode = await buscarApartamentoEMoradoresNoBanco(
-          parsed.apartamentoNumero,
-          parsed.blocoNome ? resolvedBlocoId : undefined
-        );
+    let matchedAptoObj: Apartamento | null = null;
+    let dbResForCode: BuscaApartamentoBancoResult | null = null;
+
+    setIsSearchingDb(true);
+    try {
+      // Se o código não trouxe nº de apartamento explícito (ex: código de rastreio já bipado antes), tenta achar pelo histórico do banco
+      if (!resolvedAptoNum) {
+        const historicoCodigo = await buscarContextoPorCodigoBarrasNoBanco(clean);
+        if (historicoCodigo?.apartamentoNumero) {
+          resolvedAptoNum = historicoCodigo.apartamentoNumero;
+          resolvedAutoDetected = true;
+          if (historicoCodigo.blocoId) {
+            resolvedBlocoId = historicoCodigo.blocoId;
+            setSelectedBlocoId(historicoCodigo.blocoId);
+          }
+          if (historicoCodigo.blocoNome) {
+            resolvedBlocoNome = historicoCodigo.blocoNome;
+          }
+          if (historicoCodigo.empresaEntrega && resolvedEmpresaRaw === 'Transportadora') {
+            resolvedEmpresaRaw = historicoCodigo.empresaEntrega;
+          }
+        }
+      }
+
+      // Busca direta no banco de dados pelo apartamento e moradores identificados
+      if (resolvedAptoNum) {
+        const blocoFilter = resolvedBlocoNome || parsed.blocoId ? resolvedBlocoId : undefined;
+        dbResForCode = await buscarApartamentoEMoradoresNoBanco(resolvedAptoNum, blocoFilter);
         if (dbResForCode.apartamento) {
           matchedAptoObj = dbResForCode.apartamento;
-          if (dbResForCode.apartamento.blocoId && (parsed.blocoNome || dbResForCode.apartamentosEncontrados.length === 1)) {
+          if (
+            dbResForCode.apartamento.blocoId &&
+            (resolvedBlocoNome || parsed.blocoId || dbResForCode.apartamentosEncontrados.length === 1)
+          ) {
             resolvedBlocoId = dbResForCode.apartamento.blocoId;
             setSelectedBlocoId(dbResForCode.apartamento.blocoId);
           }
           setDbLookup({
             ...dbResForCode,
-            queryNumero: parsed.apartamentoNumero,
-            queryBlocoId: resolvedBlocoId,
+            queryNumero: resolvedAptoNum,
+            queryBlocoId: resolvedBlocoId || '',
           });
         }
-      } finally {
-        setIsSearchingDb(false);
       }
+    } finally {
+      setIsSearchingDb(false);
     }
+
+    setAutoDetectedApto(resolvedAutoDetected);
+    setApartamentoNumeroInput(resolvedAptoNum);
 
     if (!resolvedBlocoId && liveBlocos.length > 0) {
       resolvedBlocoId = liveBlocos[0].id;
@@ -551,34 +855,46 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
 
     const matchedPreset = EMPRESAS_RAPIDAS.find(
-      (e) => e.name.toLowerCase() === parsed.empresa.toLowerCase()
+      (e) => e.name.toLowerCase() === resolvedEmpresaRaw.toLowerCase()
     );
-    const resolvedEmpresa = matchedPreset ? matchedPreset.name : parsed.empresa;
+    const resolvedEmpresa = matchedPreset ? matchedPreset.name : resolvedEmpresaRaw;
     if (matchedPreset) {
       setEmpresaEntrega(matchedPreset.name);
       setCustomEmpresa('');
     } else {
       setEmpresaEntrega('Outra');
-      setCustomEmpresa(parsed.empresa);
+      setCustomEmpresa(resolvedEmpresaRaw);
     }
 
     setObservacao('');
     setSaveError('');
 
     const isBlocoAmbiguo =
-      !parsed.blocoNome &&
-      condominio?.possuiBlocos &&
+      !resolvedBlocoNome &&
+      !parsed.blocoId &&
+      Boolean(condominio?.possuiBlocos) &&
       (dbResForCode?.apartamentosEncontrados.length || 0) > 1;
 
-    if (parsed.autoDetectedApto && parsed.apartamentoNumero && !isBlocoAmbiguo) {
-      await performAutoSave(parsed.apartamentoNumero, {
+    // Se identificou o apartamento e não há ambiguidade de bloco -> salva no banco e dispara WhatsApp automático!
+    if (resolvedAutoDetected && resolvedAptoNum && !isBlocoAmbiguo) {
+      await performAutoSave(resolvedAptoNum, {
         matchedApto: matchedAptoObj,
         moradoresOverride: dbResForCode?.moradores,
         empresaOverride: resolvedEmpresa,
         blocoIdOverride: resolvedBlocoId,
         codeOverride: clean,
+        photoOverride: capturedPhotoRef.current || undefined,
       });
     } else {
+      if (isBlocoAmbiguo && resolvedAptoNum) {
+        setScanGuidanceNote(
+          `Apartamento ${resolvedAptoNum} encontrado em mais de um bloco no banco. Toque no bloco correto abaixo para enviar a mensagem automaticamente.`
+        );
+      } else if (!resolvedAptoNum) {
+        setScanGuidanceNote(
+          `Código de rastreio lido (${resolvedEmpresa}), mas as barras da transportadora não trazem o nº do apartamento gravado. Toque no apartamento abaixo para buscar o morador e enviar automaticamente.`
+        );
+      }
       setStep('CONFIRM');
     }
   };
@@ -837,12 +1153,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       clearTypingTimer();
       hasDetectedRef.current = false;
       isAutoSavingRef.current = false;
+      capturedPhotoRef.current = null;
       setScanSuccessFlash(false);
       setStep('SCAN');
       setManualCodeInput('');
       setScannedCode('');
       setApartamentoNumeroInput('');
       setAutoDetectedApto(false);
+      setScanGuidanceNote(null);
       setDbLookup(null);
       setIsSearchingDb(false);
       setSaveError('');
@@ -907,6 +1225,15 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       clearTimeout(timer);
     };
   }, [apartamentoNumeroInput, selectedBlocoId, step, isOpen]);
+
+  // Foca o campo de apartamento automaticamente em computadores quando o código não continha o nº do apartamento
+  useEffect(() => {
+    if (!isOpen || step !== 'CONFIRM' || apartamentoNumeroInput.trim()) return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches) {
+      const t = window.setTimeout(() => apartamentoInputRef.current?.focus(), 80);
+      return () => window.clearTimeout(t);
+    }
+  }, [isOpen, step]);
 
   const blocosOrdenados = useMemo(
     () =>
@@ -1033,6 +1360,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       empresaOverride?: string;
       blocoIdOverride?: string;
       codeOverride?: string;
+      photoOverride?: string;
     }
   ) => {
     const aptoNumFinal = aptoNumRaw.trim();
@@ -1115,8 +1443,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         moradorNomes: moradoresParaNotificar.map((m) => m.nome),
         tipoEntrega: empresaFinal,
         empresaEntrega: empresaFinal,
-        fotoUrl:
-          'https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=800&auto=format&fit=crop&q=80',
+        fotoUrl: opts?.photoOverride || capturedPhotoRef.current || DEFAULT_DELIVERY_PHOTO,
         observacao: observacao.trim()
           ? `${observacao.trim()} • Cód: ${activeCode}`
           : `Leitura código de barras: ${activeCode}`,
@@ -1168,8 +1495,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       await onDeliverySaved();
 
       // 2º Dispara o WhatsApp automático com a entrega já gravada no banco
+      let whatsappAutoOpened = false;
       if (autoSendWhatsApp && primaryRecipient?.url) {
-        triggerWhatsAppLink(primaryRecipient.url);
+        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url);
       }
 
       setWhatsappCopied(false);
@@ -1182,6 +1510,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         whatsappUrl: primaryRecipient?.url,
         whatsappPhone: primaryRecipient?.telefone,
         whatsappMessage: primaryRecipient?.message,
+        whatsappAutoOpened,
         whatsappRecipients,
       });
       setStep('SUCCESS');
@@ -1210,10 +1539,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     clearTypingTimer();
     hasDetectedRef.current = false;
     isAutoSavingRef.current = false;
+    capturedPhotoRef.current = null;
     setManualCodeInput('');
     setScannedCode('');
     setApartamentoNumeroInput('');
     setAutoDetectedApto(false);
+    setScanGuidanceNote(null);
     setDbLookup(null);
     setIsSearchingDb(false);
     setObservacao('');
@@ -1496,6 +1827,45 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 </button>
               </div>
 
+              {/* Aviso claro quando o código lido é só rastreio ou tem bloco ambíguo */}
+              {scanGuidanceNote && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 flex items-start gap-2.5 text-xs text-amber-900">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed font-medium">{scanGuidanceNote}</span>
+                </div>
+              )}
+
+              {/* Atalho de 1 toque quando o apartamento existe em múltiplos blocos */}
+              {dbLookup &&
+                dbLookup.apartamentosEncontrados.length > 1 &&
+                apartamentoNumeroInput.trim() && (
+                  <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3 space-y-2">
+                    <span className="text-[11px] font-bold text-blue-950 uppercase block">
+                      Toque no bloco do Apto {apartamentoNumeroInput.trim()} para enviar automático:
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {dbLookup.apartamentosEncontrados.map((aptoMatch) => (
+                        <button
+                          key={aptoMatch.id}
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => {
+                            if (aptoMatch.blocoId) setSelectedBlocoId(aptoMatch.blocoId);
+                            performAutoSave(aptoMatch.numero, {
+                              matchedApto: aptoMatch,
+                              blocoIdOverride: aptoMatch.blocoId,
+                            });
+                          }}
+                          className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                        >
+                          <Building2 className="w-3.5 h-3.5" />
+                          {aptoMatch.blocoNome || 'Bloco'} • Apto {aptoMatch.numero}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Bloco (se houver) */}
               {condominio?.possuiBlocos && blocosOrdenados.length > 0 && (
                 <div>
@@ -1537,6 +1907,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 </div>
 
                 <input
+                  ref={apartamentoInputRef}
                   type="text"
                   value={apartamentoNumeroInput}
                   onChange={(e) => {
@@ -1777,10 +2148,21 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
 
               {savedSummary.whatsappUrl && savedSummary.whatsappMessage && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 text-left space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
                       <MessageCircle className="w-4 h-4 text-emerald-600" />
                       Aviso WhatsApp ({savedSummary.whatsappPhone})
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        savedSummary.whatsappAutoOpened
+                          ? 'bg-emerald-200 text-emerald-900'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      {savedSummary.whatsappAutoOpened
+                        ? 'WhatsApp aberto automaticamente'
+                        : 'Toque abaixo para abrir o WhatsApp'}
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-900 bg-white rounded-xl p-2.5 border border-emerald-100 leading-relaxed">

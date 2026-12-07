@@ -788,12 +788,21 @@ export async function buscarApartamentoEMoradoresNoBanco(
 ): Promise<BuscaApartamentoBancoResult> {
   const condoId = getActiveCondominiumId();
   const raw = apartamentoNumero.trim();
-  const normalized = raw.replace(/^(?:apartamento|apto?|unidade|unid)\.?\s*[:#\-_]?\s*/i, '').trim();
+  const normalized = raw
+    .replace(/^(?:apartamento|apto?|ap|unidade|unid|casa|sala|lote)\.?\s*[:#\-_.=]?\s*/i, '')
+    .trim();
   if (!normalized) {
     return { apartamento: null, apartamentosEncontrados: [], moradores: [], origem: 'CACHE' };
   }
 
-  const candidateNums = Array.from(new Set([normalized, raw].filter(Boolean)));
+  const strippedZeros = /^\d+$/.test(normalized) ? String(Number(normalized)) : '';
+  const candidateNums = Array.from(
+    new Set(
+      [normalized, strippedZeros, raw]
+        .map((v) => v.replace(/[,()*]/g, '').trim())
+        .filter(Boolean)
+    )
+  );
 
   if (isSupabaseConfigured() && supabase) {
     try {
@@ -865,6 +874,67 @@ export async function buscarApartamentoEMoradoresNoBanco(
     moradores: localMoradores,
     origem: 'CACHE',
   };
+}
+
+export interface ContextoCodigoBarrasBanco {
+  apartamentoNumero: string;
+  blocoId?: string;
+  blocoNome?: string;
+  empresaEntrega?: string;
+  origem: 'BANCO' | 'CACHE';
+}
+
+export async function buscarContextoPorCodigoBarrasNoBanco(
+  codigoBarras: string
+): Promise<ContextoCodigoBarrasBanco | null> {
+  const condoId = getActiveCondominiumId();
+  const codigoLimpo = codigoBarras.trim();
+  if (codigoLimpo.length < 4) return null;
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('entregas')
+        .select('apartamento_numero, bloco_id, bloco_nome, empresa_entrega')
+        .eq('condominium_id', condoId)
+        .eq('codigo_barras', codigoLimpo)
+        .order('timestamp_chegada', { ascending: false })
+        .limit(1);
+
+      if (!error && Array.isArray(data) && data.length > 0 && data[0].apartamento_numero) {
+        return {
+          apartamentoNumero: String(data[0].apartamento_numero),
+          blocoId: data[0].bloco_id || undefined,
+          blocoNome: data[0].bloco_nome || undefined,
+          empresaEntrega: data[0].empresa_entrega || undefined,
+          origem: 'BANCO',
+        };
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar histórico de código de barras no Supabase:', err);
+    }
+  }
+
+  const localDeliveries = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES).filter(
+    (e) =>
+      e.condominiumId === condoId &&
+      e.codigoBarras &&
+      e.codigoBarras.trim().toLowerCase() === codigoLimpo.toLowerCase()
+  );
+  if (localDeliveries.length > 0) {
+    const latest = [...localDeliveries].sort((a, b) => b.timestampChegada - a.timestampChegada)[0];
+    if (latest.apartamentoNumero) {
+      return {
+        apartamentoNumero: latest.apartamentoNumero,
+        blocoId: latest.blocoId,
+        blocoNome: latest.blocoNome,
+        empresaEntrega: latest.empresaEntrega,
+        origem: 'CACHE',
+      };
+    }
+  }
+
+  return null;
 }
 
 // ============================================================================
