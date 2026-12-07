@@ -27,7 +27,11 @@ import {
   Globe,
   Copy,
   KeyRound,
-  Link2
+  Link2,
+  Folder,
+  FolderOpen,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { User, Condominio, Bloco, Apartamento, Entrega } from '../types';
 import { 
@@ -45,7 +49,6 @@ import {
   toggleUsuarioStatus, 
   getEntregas,
   buscarEntregasRetiradasPorApartamento,
-  isFirebaseConfigured,
   isSupabaseConfigured
 } from '../services/firebase';
 
@@ -141,6 +144,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const [novoAptoNumero, setNovoAptoNumero] = useState('');
   const [novoAptoBlocoId, setNovoAptoBlocoId] = useState('');
   const [novoAptoAndar, setNovoAptoAndar] = useState('');
+  const [expandedBlocos, setExpandedBlocos] = useState<Record<string, boolean>>({});
 
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [userModalRole, setUserModalRole] = useState<'MORADOR' | 'PORTEIRO'>('MORADOR');
@@ -199,7 +203,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
       setApartamentos(a);
       setUsuarios(u);
       setEntregas(e);
-      if (b.length > 0 && !novoAptoBlocoId) setNovoAptoBlocoId(b[0].id);
+      if (b.length > 0) {
+        setNovoAptoBlocoId((prev) => (prev && b.some((bl) => bl.id === prev) ? prev : b[0].id));
+        setExpandedBlocos((prev) => {
+          const next = { ...prev };
+          b.forEach((bl, idx) => {
+            if (next[bl.id] === undefined) {
+              next[bl.id] = b.length <= 4 || idx === 0;
+            }
+          });
+          return next;
+        });
+      }
       if (a.length > 0 && !userAptoId) setUserAptoId(a[0].id);
     } catch (err) {
       console.error('Erro ao carregar dados administrativos:', err);
@@ -249,9 +264,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const porteiros = useMemo(() => usuarios.filter((u) => u.role === 'PORTEIRO'), [usuarios]);
 
   // Ações
+  const toggleBlocoFolder = (blocoId: string) => {
+    setExpandedBlocos((prev) => ({ ...prev, [blocoId]: !prev[blocoId] }));
+  };
+
+  const handleOpenAptoModal = (blocoId?: string) => {
+    if (blocoId) {
+      setNovoAptoBlocoId(blocoId);
+    } else if (blocos.length > 0 && !blocos.some((bl) => bl.id === novoAptoBlocoId)) {
+      setNovoAptoBlocoId(blocos[0].id);
+    }
+    setNovoAptoNumero('');
+    setNovoAptoAndar('');
+    setIsAptoModalOpen(true);
+  };
+
   const handleAddBloco = async () => {
     if (!novoBlocoNome.trim()) return;
-    await addBloco(novoBlocoNome);
+    const created = await addBloco(novoBlocoNome);
+    setExpandedBlocos((prev) => ({ ...prev, [created.id]: true }));
     setNovoBlocoNome('');
     setIsBlocoModalOpen(false);
     await loadAll();
@@ -266,7 +297,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
       blocoNome: b ? b.nome : undefined,
       andar: novoAptoAndar.trim() || undefined,
     });
+    if (novoAptoBlocoId) {
+      setExpandedBlocos((prev) => ({ ...prev, [novoAptoBlocoId]: true }));
+    }
     setNovoAptoNumero('');
+    setNovoAptoAndar('');
     setIsAptoModalOpen(false);
     await loadAll();
   };
@@ -417,7 +452,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </h1>
             </div>
 
-            {/* Botão de Busca de Entregas Retiradas + Status Firebase */}
+            {/* Botão de Busca de Entregas Retiradas */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <button
                 type="button"
@@ -432,19 +467,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 <Search className="w-3.5 h-3.5" />
                 Buscar Entregas Retiradas
               </button>
-
-              <span className={`px-2.5 py-1 rounded-full flex items-center gap-1.5 font-semibold ${
-                isSupabaseConfigured() || isFirebaseConfigured()
-                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                  : 'bg-amber-950 text-amber-300 border border-amber-800'
-              }`}>
-                <Database className="w-3.5 h-3.5" />
-                {isSupabaseConfigured()
-                  ? 'Supabase Multi-Condomínio'
-                  : isFirebaseConfigured()
-                  ? 'Firebase Conectado'
-                  : 'Modo Demonstração (Local)'}
-              </span>
             </div>
           </div>
 
@@ -699,96 +721,211 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
         )}
 
         {/* ==================================================== */}
-        {/* ABA: BLOCOS E APARTAMENTOS (Item 8 e 9) */}
+        {/* ABA: BLOCOS E APARTAMENTOS (Subpastas por Bloco)     */}
         {/* ==================================================== */}
-        {activeTab === 'BLOCOS_APTOS' && (
-          <div className="space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-bold text-neutral-900">
-                Estrutura de Blocos e Apartamentos
-              </h2>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsBlocoModalOpen(true)}
-                  className="py-2 px-3 bg-neutral-800 hover:bg-neutral-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Novo Bloco
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsAptoModalOpen(true)}
-                  className="py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  Novo Apartamento
-                </button>
-              </div>
-            </div>
+        {activeTab === 'BLOCOS_APTOS' && (() => {
+          const blocosOrdenados = [...blocos].sort((a, b) =>
+            a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true, sensitivity: 'base' })
+          );
 
-            {/* Listagem de Blocos */}
-            <div className="bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs space-y-4">
-              <h3 className="font-bold text-xs uppercase text-neutral-500">Blocos Cadastrados</h3>
-              <div className="flex flex-wrap gap-2">
-                {blocos.map((b) => (
-                  <div
-                    key={b.id}
-                    className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200 flex items-center gap-3 text-sm font-bold"
+          return (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-neutral-900">
+                    Estrutura de Blocos e Apartamentos
+                  </h2>
+                  <p className="text-xs text-neutral-500">
+                    Clique em um bloco para abrir a subpasta com os apartamentos dele.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsBlocoModalOpen(true)}
+                    className="py-2 px-3 bg-neutral-800 hover:bg-neutral-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
-                    <span>{b.nome}</span>
-                    <button
-                      type="button"
-                      onClick={() => deleteBloco(b.id).then(loadAll)}
-                      className="text-neutral-400 hover:text-rose-600 p-1"
-                      title="Excluir bloco"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                    <Plus className="w-4 h-4" />
+                    Novo Bloco
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {/* Listagem de Apartamentos */}
-            <div className="bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs space-y-4">
-              <h3 className="font-bold text-xs uppercase text-neutral-500">
-                Apartamentos ({apartamentos.length})
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {apartamentos.map((apto) => {
-                  const moradoresApto = moradores.filter((m) => m.apartamentoId === apto.id);
-                  return (
-                    <div
-                      key={apto.id}
-                      className="p-3.5 rounded-2xl border border-neutral-200 bg-neutral-50/50 flex flex-col justify-between"
-                    >
-                      <div>
-                        <div className="text-xs text-neutral-500 font-semibold">{apto.blocoNome || 'Sem Bloco'}</div>
-                        <div className="text-lg font-black text-neutral-900">Apto {apto.numero}</div>
-                        <div className="text-[11px] text-neutral-600 mt-1">
-                          {moradoresApto.length === 0
-                            ? 'Nenhum morador'
-                            : `${moradoresApto.length} morador(es)`}
-                        </div>
-                      </div>
-                      <div className="pt-2 mt-2 border-t border-neutral-200/60 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => deleteApartamento(apto.id).then(loadAll)}
-                          className="text-neutral-400 hover:text-rose-600 p-1 text-xs"
-                          title="Excluir apartamento"
+              {blocosOrdenados.length === 0 ? (
+                <div className="bg-white p-8 rounded-3xl border border-neutral-200 text-center space-y-3">
+                  <Folder className="w-10 h-10 text-neutral-300 mx-auto" />
+                  <p className="text-sm font-semibold text-neutral-700">
+                    Nenhum bloco cadastrado ainda.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsBlocoModalOpen(true)}
+                    className="py-2 px-4 bg-neutral-900 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Cadastrar Primeiro Bloco
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {blocosOrdenados.map((b) => {
+                    const isOpen = Boolean(expandedBlocos[b.id]);
+                    const aptosDoBloco = apartamentos
+                      .filter((a) => a.blocoId === b.id)
+                      .sort((x, y) =>
+                        x.numero.localeCompare(y.numero, 'pt-BR', { numeric: true, sensitivity: 'base' })
+                      );
+
+                    return (
+                      <div
+                        key={b.id}
+                        className="bg-white rounded-3xl border border-neutral-200 shadow-xs overflow-hidden transition-all"
+                      >
+                        {/* Cabeçalho da Pasta do Bloco */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => toggleBlocoFolder(b.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleBlocoFolder(b.id);
+                            }
+                          }}
+                          className="p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-neutral-50/80 transition-colors select-none"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 border ${
+                                isOpen
+                                  ? 'bg-blue-50 text-blue-600 border-blue-200'
+                                  : 'bg-neutral-100 text-neutral-500 border-neutral-200'
+                              }`}
+                            >
+                              {isOpen ? <FolderOpen className="w-5 h-5" /> : <Folder className="w-5 h-5" />}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-sm sm:text-base text-neutral-900 truncate">
+                                  {b.nome}
+                                </span>
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-neutral-100 text-neutral-600 border border-neutral-200">
+                                  {aptosDoBloco.length}{' '}
+                                  {aptosDoBloco.length === 1 ? 'apartamento' : 'apartamentos'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div
+                            className="flex items-center gap-2 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAptoModal(b.id)}
+                              className="py-1.5 px-3 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                              title={`Adicionar apartamento em ${b.nome}`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Novo Apto
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => deleteBloco(b.id).then(loadAll)}
+                              className="text-neutral-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="Excluir bloco"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleBlocoFolder(b.id)}
+                              className="text-neutral-400 hover:text-neutral-700 p-1 rounded-lg cursor-pointer"
+                              aria-label={isOpen ? 'Recolher subpasta' : 'Abrir subpasta'}
+                            >
+                              {isOpen ? (
+                                <ChevronDown className="w-5 h-5" />
+                              ) : (
+                                <ChevronRight className="w-5 h-5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Subpasta interna de Apartamentos deste Bloco */}
+                        {isOpen && (
+                          <div className="bg-neutral-50/90 border-t border-neutral-200/80 p-4 sm:p-5 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
+                                Subpasta • Apartamentos de {b.nome} ({aptosDoBloco.length})
+                              </span>
+                            </div>
+
+                            {aptosDoBloco.length === 0 ? (
+                              <div className="p-5 rounded-2xl border border-dashed border-neutral-300 bg-white text-center space-y-2">
+                                <p className="text-xs text-neutral-500">
+                                  Nenhum apartamento cadastrado dentro de <strong>{b.nome}</strong> ainda.
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAptoModal(b.id)}
+                                  className="py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  Adicionar Apto em {b.nome}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                                {aptosDoBloco.map((apto) => {
+                                  const moradoresApto = moradores.filter((m) => m.apartamentoId === apto.id);
+                                  return (
+                                    <div
+                                      key={apto.id}
+                                      className="p-3.5 rounded-2xl border border-neutral-200 bg-white flex flex-col justify-between shadow-2xs"
+                                    >
+                                      <div>
+                                        <div className="text-[11px] text-blue-600 font-bold">
+                                          {b.nome}
+                                          {apto.andar ? ` • ${apto.andar}` : ''}
+                                        </div>
+                                        <div className="text-lg font-black text-neutral-900">
+                                          Apto {apto.numero}
+                                        </div>
+                                        <div className="text-[11px] text-neutral-600 mt-1">
+                                          {moradoresApto.length === 0
+                                            ? 'Nenhum morador'
+                                            : `${moradoresApto.length} morador(es)`}
+                                        </div>
+                                      </div>
+                                      <div className="pt-2 mt-2 border-t border-neutral-100 flex justify-end">
+                                        <button
+                                          type="button"
+                                          onClick={() => deleteApartamento(apto.id).then(loadAll)}
+                                          className="text-neutral-400 hover:text-rose-600 p-1 text-xs cursor-pointer"
+                                          title="Excluir apartamento"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ==================================================== */}
         {/* ABA: MORADORES (Item 8 da especificação) */}
