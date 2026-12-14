@@ -35,6 +35,10 @@ import {
 import {
   MENSAGEM_PADRAO_RETIRADA,
   formatWhatsAppNumber,
+  buildWhatsAppUrl,
+  triggerWhatsAppLink,
+  prepareWhatsAppWindow,
+  closePreparedWhatsAppWindow,
 } from '../utils/whatsapp';
 
 interface NativeDetectedBarcode {
@@ -505,32 +509,6 @@ function buildWhatsAppMessage(
   _blocoNome?: string
 ): string {
   return MENSAGEM_PADRAO_RETIRADA;
-}
-
-function buildWhatsAppUrl(phoneDigits: string, message: string): string {
-  return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`;
-}
-
-function triggerWhatsAppLink(url: string): boolean {
-  try {
-    const opened = window.open(url, '_blank', 'noopener,noreferrer');
-    if (opened) return true;
-  } catch {
-    // Fallback com link âncora
-  }
-  try {
-    const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  } catch {
-    // Fallback disponível na tela de sucesso
-  }
-  return false;
 }
 
 interface WhatsAppRecipientSummary {
@@ -1352,6 +1330,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       blocoIdOverride?: string;
       codeOverride?: string;
       photoOverride?: string;
+      preWin?: Window | null;
     }
   ) => {
     const aptoNumFinal = aptoNumRaw.trim();
@@ -1488,7 +1467,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       // 2º Dispara o WhatsApp automático com a entrega já gravada no banco
       let whatsappAutoOpened = false;
       if (autoSendWhatsApp && primaryRecipient?.url) {
-        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url);
+        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url, opts?.preWin);
+      } else {
+        closePreparedWhatsAppWindow(opts?.preWin);
       }
 
       setWhatsappCopied(false);
@@ -1506,6 +1487,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       });
       setStep('SUCCESS');
     } catch (err) {
+      closePreparedWhatsAppWindow(opts?.preWin);
       console.error('Erro ao enviar leitura para o banco de dados:', err);
       setSaveError('Erro ao salvar no banco de dados. Verifique e tente novamente.');
     } finally {
@@ -1522,7 +1504,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       setSaveError('Informe ou toque no número do apartamento para salvar.');
       return;
     }
-    await performAutoSave(aptoNumFinal);
+    const hasSyncWhatsApp =
+      autoSendWhatsApp &&
+      moradoresDoApto.some((m) => m.status !== 'INATIVO' && Boolean(formatWhatsAppNumber(m.telefone)));
+    const preWin = prepareWhatsAppWindow(hasSyncWhatsApp);
+    await performAutoSave(aptoNumFinal, { preWin });
   };
 
   // Ler próximo código em sequência

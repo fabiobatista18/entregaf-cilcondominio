@@ -34,6 +34,7 @@ import {
   getApartamentos, 
   getMoradores, 
   buscarApartamentoEMoradoresNoBanco,
+  buscarMoradoresPorApartamentoIdNoBanco,
   NovaEntregaInput 
 } from '../services/firebase';
 import {
@@ -42,6 +43,8 @@ import {
   formatWhatsAppNumber,
   buildWhatsAppUrl,
   triggerWhatsAppLink,
+  prepareWhatsAppWindow,
+  closePreparedWhatsAppWindow,
 } from '../utils/whatsapp';
 import { CameraCapture } from './CameraCapture';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -204,7 +207,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     });
   }, [entregas, statusFilter, searchQuery, dateFilter]);
 
-  // Abrir wizard resetando campos
+  // Abrir wizard resetando campos e atualizando moradores do banco
   const handleOpenWizard = () => {
     setSelectedApartamento(null);
     setSelectedEmpresa('');
@@ -217,6 +220,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     setWhatsappCopied(false);
     setSubmitWhatsAppSummary(null);
     setIsWizardOpen(true);
+    loadData();
   };
 
   // Confirmar entrega pelo porteiro
@@ -226,18 +230,28 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     const empresaFinal = selectedEmpresa === 'Outra' ? (customEmpresa.trim() || 'Outra') : selectedEmpresa;
     if (!empresaFinal) return;
 
+    const hasSyncWhatsApp = moradoresDoApto.some(
+      (m) => m.status !== 'INATIVO' && Boolean(formatWhatsAppNumber(m.telefone))
+    );
+    const preWin = prepareWhatsAppWindow(hasSyncWhatsApp);
+
     setIsSubmitting(true);
     setSubmitError('');
     try {
-      // Busca moradores mais recentes do banco (incluindo WhatsApp recém-cadastrado pelo síndico)
+      // Busca moradores mais recentes do banco pelo ID exato do apartamento (e fallback por número)
       let moradoresAtivos = moradoresDoApto.filter((m) => m.status !== 'INATIVO');
       try {
-        const freshDb = await buscarApartamentoEMoradoresNoBanco(
-          selectedApartamento.numero,
-          selectedApartamento.blocoId
-        );
-        if (freshDb.moradores.length > 0) {
-          moradoresAtivos = freshDb.moradores;
+        const porId = await buscarMoradoresPorApartamentoIdNoBanco(selectedApartamento.id);
+        if (porId.length > 0) {
+          moradoresAtivos = porId;
+        } else {
+          const freshDb = await buscarApartamentoEMoradoresNoBanco(
+            selectedApartamento.numero,
+            selectedApartamento.blocoId
+          );
+          if (freshDb.moradores.length > 0) {
+            moradoresAtivos = freshDb.moradores;
+          }
         }
       } catch {
         // Mantém lista local já carregada
@@ -305,7 +319,9 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
 
       let whatsappAutoOpened = false;
       if (primaryRecipient?.url) {
-        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url);
+        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url, preWin);
+      } else {
+        closePreparedWhatsAppWindow(preWin);
       }
 
       setWhatsappCopied(false);
@@ -326,6 +342,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
         }, 1600);
       }
     } catch (err) {
+      closePreparedWhatsAppWindow(preWin);
       console.error('Erro ao registrar entrega:', err);
       setSubmitError('Erro ao registrar entrega. Verifique os dados e tente novamente.');
     } finally {
@@ -903,6 +920,12 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                           <div className="text-base font-bold text-emerald-950">
                             {moradorPrincipal ? moradorPrincipal.nome : 'Morador não cadastrado nominalmente'}
                           </div>
+                          {moradorPrincipal?.telefone && (
+                            <div className="text-xs font-semibold text-emerald-800 mt-1 flex items-center gap-1">
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                              WhatsApp: {moradorPrincipal.telefone}
+                            </div>
+                          )}
                           {moradoresDoApto.length > 1 && (
                             <div className="text-xs text-emerald-700 mt-1">
                               +{moradoresDoApto.length - 1} morador(es) vinculado(s)

@@ -876,6 +876,38 @@ export async function buscarApartamentoEMoradoresNoBanco(
   };
 }
 
+export async function buscarMoradoresPorApartamentoIdNoBanco(apartamentoId: string): Promise<User[]> {
+  const condoId = getActiveCondominiumId();
+  const cleanId = apartamentoId.trim();
+  if (!cleanId) return [];
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('usuarios')
+        .select('*')
+        .eq('condominium_id', condoId)
+        .eq('role', 'MORADOR')
+        .eq('status', 'ATIVO')
+        .eq('apartamento_id', cleanId);
+
+      if (!error && Array.isArray(data)) {
+        return data.map(mapUsuarioFromDb);
+      }
+    } catch (err) {
+      console.warn('Erro ao buscar moradores por apartamento_id no Supabase:', err);
+    }
+  }
+
+  return getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
+    (u) =>
+      u.condominiumId === condoId &&
+      u.role === 'MORADOR' &&
+      u.status === 'ATIVO' &&
+      u.apartamentoId === cleanId
+  );
+}
+
 export interface ContextoCodigoBarrasBanco {
   apartamentoNumero: string;
   blocoId?: string;
