@@ -31,7 +31,10 @@ import {
   Folder,
   FolderOpen,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  UserPlus,
+  Phone,
+  MessageCircle
 } from 'lucide-react';
 import { User, Condominio, Bloco, Apartamento, Entrega } from '../types';
 import { 
@@ -144,15 +147,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const [novoAptoNumero, setNovoAptoNumero] = useState('');
   const [novoAptoBlocoId, setNovoAptoBlocoId] = useState('');
   const [novoAptoAndar, setNovoAptoAndar] = useState('');
+  const [novoAptoMoradorNome, setNovoAptoMoradorNome] = useState('');
+  const [novoAptoMoradorTelefone, setNovoAptoMoradorTelefone] = useState('');
+  const [aptoModalError, setAptoModalError] = useState('');
+  const [isSavingApto, setIsSavingApto] = useState(false);
   const [expandedBlocos, setExpandedBlocos] = useState<Record<string, boolean>>({});
 
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [userModalRole, setUserModalRole] = useState<'MORADOR' | 'PORTEIRO'>('MORADOR');
+  const [userModalLockedApto, setUserModalLockedApto] = useState<Apartamento | null>(null);
   const [userNome, setUserNome] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [userTelefone, setUserTelefone] = useState('');
   const [userSenha, setUserSenha] = useState('');
   const [userModalError, setUserModalError] = useState('');
+  const [isSavingUser, setIsSavingUser] = useState(false);
   const [userAptoId, setUserAptoId] = useState('');
   const [userIsPrincipal, setUserIsPrincipal] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
@@ -278,7 +287,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
     }
     setNovoAptoNumero('');
     setNovoAptoAndar('');
+    setNovoAptoMoradorNome('');
+    setNovoAptoMoradorTelefone('');
+    setAptoModalError('');
     setIsAptoModalOpen(true);
+  };
+
+  const handleOpenMoradorParaApto = (apto: Apartamento) => {
+    const temMorador = usuarios.some((u) => u.role === 'MORADOR' && u.apartamentoId === apto.id);
+    setUserModalRole('MORADOR');
+    setUserModalLockedApto(apto);
+    setUserAptoId(apto.id);
+    setUserNome('');
+    setUserTelefone('');
+    setUserEmail('');
+    setUserSenha('');
+    setUserModalError('');
+    setUserIsPrincipal(!temMorador);
+    setIsUserModalOpen(true);
   };
 
   const handleAddBloco = async () => {
@@ -291,54 +317,119 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   };
 
   const handleAddApartamento = async () => {
-    if (!novoAptoNumero.trim()) return;
-    const b = blocos.find((bl) => bl.id === novoAptoBlocoId);
-    await addApartamento({
-      numero: novoAptoNumero.trim(),
-      blocoId: novoAptoBlocoId || undefined,
-      blocoNome: b ? b.nome : undefined,
-      andar: novoAptoAndar.trim() || undefined,
-    });
-    if (novoAptoBlocoId) {
-      setExpandedBlocos((prev) => ({ ...prev, [novoAptoBlocoId]: true }));
+    if (!novoAptoNumero.trim() || isSavingApto) return;
+    setAptoModalError('');
+
+    const querMorador = Boolean(novoAptoMoradorNome.trim() || novoAptoMoradorTelefone.trim());
+    if (querMorador) {
+      if (!novoAptoMoradorNome.trim()) {
+        setAptoModalError('Informe o nome do morador para cadastrá-lo neste apartamento.');
+        return;
+      }
+      if (!novoAptoMoradorTelefone.trim()) {
+        setAptoModalError('Informe o WhatsApp / telefone do morador para envio das mensagens.');
+        return;
+      }
     }
-    setNovoAptoNumero('');
-    setNovoAptoAndar('');
-    setIsAptoModalOpen(false);
-    await loadAll();
+
+    setIsSavingApto(true);
+    try {
+      const b = blocos.find((bl) => bl.id === novoAptoBlocoId);
+      const createdApto = await addApartamento({
+        numero: novoAptoNumero.trim(),
+        blocoId: novoAptoBlocoId || undefined,
+        blocoNome: b ? b.nome : undefined,
+        andar: novoAptoAndar.trim() || undefined,
+      });
+
+      if (querMorador) {
+        const cleanNum = createdApto.numero.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'apto';
+        await addUsuario({
+          nome: novoAptoMoradorNome.trim(),
+          email: `morador.${cleanNum}.${Date.now()}@sem-email.local`,
+          telefone: novoAptoMoradorTelefone.trim(),
+          role: 'MORADOR',
+          apartamentoId: createdApto.id,
+          blocoId: createdApto.blocoId,
+          isPrincipal: true,
+          status: 'ATIVO',
+        });
+      }
+
+      if (novoAptoBlocoId) {
+        setExpandedBlocos((prev) => ({ ...prev, [novoAptoBlocoId]: true }));
+      }
+      setNovoAptoNumero('');
+      setNovoAptoAndar('');
+      setNovoAptoMoradorNome('');
+      setNovoAptoMoradorTelefone('');
+      setAptoModalError('');
+      setIsAptoModalOpen(false);
+      await loadAll();
+    } catch (err: unknown) {
+      setAptoModalError(err instanceof Error ? err.message : 'Erro ao salvar apartamento.');
+    } finally {
+      setIsSavingApto(false);
+    }
   };
 
   const handleAddUsuario = async () => {
-    if (!userNome.trim() || !userEmail.trim()) return;
+    if (isSavingUser) return;
     setUserModalError('');
-    if (isSupabaseConfigured() && userSenha.trim().length > 0 && userSenha.trim().length < 6) {
+
+    if (!userNome.trim()) {
+      setUserModalError('Informe o nome completo.');
+      return;
+    }
+
+    if (userModalRole === 'MORADOR' && !userTelefone.trim()) {
+      setUserModalError('Informe o WhatsApp / telefone para enviar a mensagem de retirada.');
+      return;
+    }
+
+    if (userModalRole === 'PORTEIRO' && !userEmail.trim()) {
+      setUserModalError('Informe o e-mail de acesso do porteiro.');
+      return;
+    }
+
+    if (userSenha.trim().length > 0 && userSenha.trim().length < 6) {
       setUserModalError('A senha deve ter pelo menos 6 caracteres.');
       return;
     }
+
+    setIsSavingUser(true);
     try {
-      const targetAptoId = userAptoId || apartamentos[0]?.id || '';
-      const apto = apartamentos.find((a) => a.id === targetAptoId);
+      const targetAptoId = userModalLockedApto?.id || userAptoId || apartamentos[0]?.id || '';
+      const apto = userModalLockedApto || apartamentos.find((a) => a.id === targetAptoId);
+      const cleanAptoNum = (apto?.numero || 'apto').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+      const emailFinal =
+        userEmail.trim() ||
+        `morador.${cleanAptoNum}.${Date.now()}_${Math.floor(Math.random() * 1000)}@sem-email.local`;
+
       await addUsuario({
         nome: userNome.trim(),
-        email: userEmail.trim(),
+        email: emailFinal,
         telefone: userTelefone.trim() || '(11) 99999-0000',
         role: userModalRole,
         apartamentoId: userModalRole === 'MORADOR' ? targetAptoId || undefined : undefined,
         blocoId: userModalRole === 'MORADOR' ? apto?.blocoId : undefined,
         isPrincipal: userModalRole === 'MORADOR' ? userIsPrincipal : undefined,
         status: 'ATIVO',
-        ...(userSenha.trim() ? { senha: userSenha.trim() } : {}),
+        ...(userSenha.trim() && userEmail.trim() ? { senha: userSenha.trim() } : {}),
       });
       setUserNome('');
       setUserEmail('');
       setUserTelefone('');
       setUserSenha('');
       setUserModalError('');
+      setUserModalLockedApto(null);
       setUserIsPrincipal(false);
       setIsUserModalOpen(false);
       await loadAll();
     } catch (err: unknown) {
       setUserModalError(err instanceof Error ? err.message : 'Erro ao cadastrar usuário.');
+    } finally {
+      setIsSavingUser(false);
     }
   };
 
@@ -861,12 +952,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                         {/* Subpasta interna de Apartamentos deste Bloco */}
                         {isOpen && (
                           <div className="bg-neutral-50/90 border-t border-neutral-200/80 p-4 sm:p-5 space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
-                                Subpasta • Apartamentos de {b.nome} ({aptosDoBloco.length})
-                              </span>
-                            </div>
-
                             {aptosDoBloco.length === 0 ? (
                               <div className="p-5 rounded-2xl border border-dashed border-neutral-300 bg-white text-center space-y-2">
                                 <p className="text-xs text-neutral-500">
@@ -882,7 +967,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                                 </button>
                               </div>
                             ) : (
-                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                                 {aptosDoBloco.map((apto) => {
                                   const moradoresApto = moradores.filter((m) => m.apartamentoId === apto.id);
                                   return (
@@ -891,24 +976,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                                       className="p-3.5 rounded-2xl border border-neutral-200 bg-white flex flex-col justify-between shadow-2xs"
                                     >
                                       <div>
-                                        <div className="text-[11px] text-blue-600 font-bold">
-                                          {b.nome}
-                                          {apto.andar ? ` • ${apto.andar}` : ''}
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="text-[11px] text-blue-600 font-bold">
+                                            {b.nome}
+                                            {apto.andar ? ` • ${apto.andar}` : ''}
+                                          </div>
+                                          <span
+                                            className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
+                                              moradoresApto.length > 0
+                                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                : 'bg-neutral-100 text-neutral-500 border border-neutral-200'
+                                            }`}
+                                          >
+                                            {moradoresApto.length === 0
+                                              ? 'Sem morador'
+                                              : `${moradoresApto.length} morador(es)`}
+                                          </span>
                                         </div>
-                                        <div className="text-lg font-black text-neutral-900">
+
+                                        <div className="text-lg font-black text-neutral-900 mt-0.5">
                                           Apto {apto.numero}
                                         </div>
-                                        <div className="text-[11px] text-neutral-600 mt-1">
-                                          {moradoresApto.length === 0
-                                            ? 'Nenhum morador'
-                                            : `${moradoresApto.length} morador(es)`}
-                                        </div>
+
+                                        {moradoresApto.length > 0 ? (
+                                          <div className="mt-2 space-y-1">
+                                            {moradoresApto.slice(0, 2).map((m) => (
+                                              <div
+                                                key={m.id}
+                                                className="text-[11px] text-neutral-700 bg-neutral-50 border border-neutral-100 rounded-lg px-2 py-1 flex items-center justify-between gap-1.5"
+                                              >
+                                                <span className="font-semibold truncate">{m.nome}</span>
+                                                {m.telefone && (
+                                                  <span className="text-[10px] font-mono text-emerald-700 shrink-0 flex items-center gap-0.5">
+                                                    <MessageCircle className="w-3 h-3" />
+                                                    {m.telefone}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            ))}
+                                            {moradoresApto.length > 2 && (
+                                              <div className="text-[10px] text-neutral-500 pl-1">
+                                                +{moradoresApto.length - 2} outro(s) morador(es)
+                                              </div>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <div className="text-[11px] text-neutral-400 mt-1.5">
+                                            Cadastre um morador com WhatsApp para enviar avisos de retirada.
+                                          </div>
+                                        )}
                                       </div>
-                                      <div className="pt-2 mt-2 border-t border-neutral-100 flex justify-end">
+
+                                      <div className="pt-2.5 mt-2.5 border-t border-neutral-100 flex items-center justify-between gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenMoradorParaApto(apto)}
+                                          className="py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                          title={`Cadastrar morador no Apto ${apto.numero}`}
+                                        >
+                                          <UserPlus className="w-3.5 h-3.5" />
+                                          + Morador
+                                        </button>
+
                                         <button
                                           type="button"
                                           onClick={() => deleteApartamento(apto.id).then(loadAll)}
-                                          className="text-neutral-400 hover:text-rose-600 p-1 text-xs cursor-pointer"
+                                          className="text-neutral-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 text-xs cursor-pointer transition-colors"
                                           title="Excluir apartamento"
                                         >
                                           <Trash2 className="w-3.5 h-3.5" />
@@ -943,6 +1076,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 type="button"
                 onClick={() => {
                   setUserModalRole('MORADOR');
+                  setUserModalLockedApto(null);
+                  setUserNome('');
+                  setUserTelefone('');
+                  setUserEmail('');
+                  setUserSenha('');
+                  setUserIsPrincipal(false);
+                  setUserModalError('');
                   setIsUserModalOpen(true);
                 }}
                 className="py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm"
@@ -1017,6 +1157,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 type="button"
                 onClick={() => {
                   setUserModalRole('PORTEIRO');
+                  setUserModalLockedApto(null);
+                  setUserNome('');
+                  setUserTelefone('');
+                  setUserEmail('');
+                  setUserSenha('');
+                  setUserIsPrincipal(false);
+                  setUserModalError('');
                   setIsUserModalOpen(true);
                 }}
                 className="py-2 px-4 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm"
@@ -1504,7 +1651,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
       {/* ==================================================== */}
       {isAptoModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-3.5 max-h-[92vh] overflow-y-auto">
             <h3 className="font-bold text-base text-neutral-900">Cadastrar Apartamento</h3>
 
             {blocos.length > 0 && (
@@ -1522,29 +1669,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-neutral-600 mb-1">Número do Apartamento:</label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-600 mb-1">Nº do Apartamento *:</label>
+                <input
+                  type="text"
+                  value={novoAptoNumero}
+                  onChange={(e) => setNovoAptoNumero(e.target.value)}
+                  placeholder="Ex: 1703"
+                  className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-600 mb-1">Andar (opcional):</label>
+                <input
+                  type="text"
+                  value={novoAptoAndar}
+                  onChange={(e) => setNovoAptoAndar(e.target.value)}
+                  placeholder="Ex: 17º Andar"
+                  className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Cadastro rápido opcional do morador já ao criar o apartamento */}
+            <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 space-y-2.5">
+              <div className="text-[11px] font-bold text-emerald-900 flex items-center gap-1.5">
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                Morador para aviso de entrega (opcional agora)
+              </div>
               <input
                 type="text"
-                value={novoAptoNumero}
-                onChange={(e) => setNovoAptoNumero(e.target.value)}
-                placeholder="Ex: 301"
-                className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
+                value={novoAptoMoradorNome}
+                onChange={(e) => setNovoAptoMoradorNome(e.target.value)}
+                placeholder="Nome do morador (ex: João Silva)"
+                className="w-full p-2.5 bg-white border border-emerald-200 rounded-xl text-xs"
+              />
+              <input
+                type="text"
+                value={novoAptoMoradorTelefone}
+                onChange={(e) => setNovoAptoMoradorTelefone(e.target.value)}
+                placeholder="WhatsApp com DDD (ex: 11999998888)"
+                className="w-full p-2.5 bg-white border border-emerald-200 rounded-xl text-xs"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-neutral-600 mb-1">Andar (opcional):</label>
-              <input
-                type="text"
-                value={novoAptoAndar}
-                onChange={(e) => setNovoAptoAndar(e.target.value)}
-                placeholder="Ex: 3º Andar"
-                className="w-full p-3 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
-              />
-            </div>
+            {aptoModalError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+                {aptoModalError}
+              </div>
+            )}
 
-            <div className="flex gap-2 pt-2">
+            <div className="flex gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setIsAptoModalOpen(false)}
@@ -1554,10 +1731,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </button>
               <button
                 type="button"
+                disabled={!novoAptoNumero.trim() || isSavingApto}
                 onClick={handleAddApartamento}
-                className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700"
+                className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 disabled:opacity-50"
               >
-                Salvar Apto
+                {isSavingApto ? 'Salvando...' : 'Salvar Apto'}
               </button>
             </div>
           </div>
@@ -1569,13 +1747,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
       {/* ==================================================== */}
       {isUserModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-4">
-            <h3 className="font-bold text-base text-neutral-900">
-              Cadastrar {userModalRole === 'MORADOR' ? 'Morador' : 'Porteiro'}
-            </h3>
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl space-y-3.5 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-base text-neutral-900">
+                  Cadastrar {userModalRole === 'MORADOR' ? 'Morador' : 'Porteiro'}
+                </h3>
+                {userModalRole === 'MORADOR' && userModalLockedApto && (
+                  <span className="inline-flex items-center gap-1 mt-1 text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg">
+                    <Building2 className="w-3 h-3" />
+                    {userModalLockedApto.blocoNome ? `${userModalLockedApto.blocoNome} • ` : ''}
+                    Apto {userModalLockedApto.numero}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUserModalOpen(false);
+                  setUserModalLockedApto(null);
+                  setUserModalError('');
+                }}
+                className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             <div>
-              <label className="block text-xs font-semibold text-neutral-600 mb-1">Nome Completo:</label>
+              <label className="block text-xs font-semibold text-neutral-600 mb-1">Nome Completo *:</label>
               <input
                 type="text"
                 value={userNome}
@@ -1586,7 +1786,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-neutral-600 mb-1">E-mail de Acesso:</label>
+              <label className="block text-xs font-semibold text-neutral-600 mb-1 flex items-center gap-1">
+                <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                <span>
+                  WhatsApp / Telefone {userModalRole === 'MORADOR' ? '*' : '(opcional)'}:
+                </span>
+              </label>
+              <input
+                type="text"
+                value={userTelefone}
+                onChange={(e) => setUserTelefone(e.target.value)}
+                placeholder="(11) 98888-7777"
+                className="w-full p-2.5 bg-emerald-50/40 border border-emerald-300 rounded-xl text-sm focus:bg-white"
+              />
+              {userModalRole === 'MORADOR' && (
+                <p className="text-[11px] text-emerald-700 mt-1">
+                  Número usado para enviar a mensagem automática de retirada de mercadoria.
+                </p>
+              )}
+            </div>
+
+            {userModalRole === 'MORADOR' && !userModalLockedApto && (
+              <div>
+                <label className="block text-xs font-semibold text-neutral-600 mb-1">Vincular ao Apartamento:</label>
+                <select
+                  value={userAptoId}
+                  onChange={(e) => setUserAptoId(e.target.value)}
+                  className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
+                >
+                  {apartamentos.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.blocoNome ? `${a.blocoNome} - ` : ''}Apto {a.numero}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-600 mb-1">
+                E-mail de Acesso {userModalRole === 'MORADOR' ? '(opcional — p/ login no app)' : '*'}:
+              </label>
               <input
                 type="email"
                 value={userEmail}
@@ -1597,56 +1837,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-neutral-600 mb-1">Telefone / WhatsApp:</label>
-              <input
-                type="text"
-                value={userTelefone}
-                onChange={(e) => setUserTelefone(e.target.value)}
-                placeholder="(11) 98888-7777"
-                className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
-              />
-            </div>
-
-            <div>
               <label className="block text-xs font-semibold text-neutral-600 mb-1">
-                Senha Inicial de Acesso (mín. 6 dígitos):
+                Senha Inicial {userModalRole === 'MORADOR' ? '(opcional — mín. 6 dígitos)' : '(mín. 6 dígitos)'}:
               </label>
               <input
                 type="password"
                 value={userSenha}
                 onChange={(e) => setUserSenha(e.target.value)}
-                placeholder="Crie uma senha para o usuário entrar"
+                placeholder="Crie uma senha se o usuário for logar no app"
                 className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
               />
             </div>
 
             {userModalRole === 'MORADOR' && (
-              <>
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-600 mb-1">Vincular ao Apartamento:</label>
-                  <select
-                    value={userAptoId}
-                    onChange={(e) => setUserAptoId(e.target.value)}
-                    className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-sm"
-                  >
-                    {apartamentos.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.blocoNome ? `${a.blocoNome} - ` : ''}Apto {a.numero}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <label className="flex items-center gap-2 text-xs font-medium text-neutral-700 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={userIsPrincipal}
-                    onChange={(e) => setUserIsPrincipal(e.target.checked)}
-                    className="rounded text-blue-600"
-                  />
-                  <span>Definir como morador principal do apartamento</span>
-                </label>
-              </>
+              <label className="flex items-center gap-2 text-xs font-medium text-neutral-700 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={userIsPrincipal}
+                  onChange={(e) => setUserIsPrincipal(e.target.checked)}
+                  className="rounded text-blue-600"
+                />
+                <span>Definir como morador principal do apartamento</span>
+              </label>
             )}
 
             {userModalError && (
@@ -1660,6 +1872,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 type="button"
                 onClick={() => {
                   setIsUserModalOpen(false);
+                  setUserModalLockedApto(null);
                   setUserModalError('');
                 }}
                 className="flex-1 py-2.5 border border-neutral-300 rounded-xl text-xs font-bold text-neutral-700"
@@ -1668,10 +1881,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </button>
               <button
                 type="button"
+                disabled={isSavingUser}
                 onClick={handleAddUsuario}
-                className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700"
+                className="flex-1 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
               >
-                Cadastrar
+                {isSavingUser
+                  ? 'Salvando...'
+                  : userModalRole === 'MORADOR'
+                  ? 'Salvar Morador'
+                  : 'Salvar Porteiro'}
               </button>
             </div>
           </div>
