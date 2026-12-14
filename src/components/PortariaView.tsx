@@ -18,7 +18,11 @@ import {
   Sparkles,
   ScanBarcode,
   PenLine,
-  FileCheck2
+  FileCheck2,
+  MessageCircle,
+  ExternalLink,
+  Copy,
+  Check
 } from 'lucide-react';
 import { User, Condominio, Bloco, Apartamento, Entrega } from '../types';
 import { 
@@ -29,8 +33,16 @@ import {
   getBlocos, 
   getApartamentos, 
   getMoradores, 
+  buscarApartamentoEMoradoresNoBanco,
   NovaEntregaInput 
 } from '../services/firebase';
+import {
+  MENSAGEM_PADRAO_RETIRADA,
+  WhatsAppRecipientSummary,
+  formatWhatsAppNumber,
+  buildWhatsAppUrl,
+  triggerWhatsAppLink,
+} from '../utils/whatsapp';
 import { CameraCapture } from './CameraCapture';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { SignaturePad } from './SignaturePad';
@@ -81,6 +93,14 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [whatsappCopied, setWhatsappCopied] = useState(false);
+  const [submitWhatsAppSummary, setSubmitWhatsAppSummary] = useState<{
+    whatsappUrl?: string;
+    whatsappPhone?: string;
+    whatsappMessage?: string;
+    whatsappAutoOpened?: boolean;
+    whatsappRecipients: WhatsAppRecipientSummary[];
+  } | null>(null);
 
   // Modal de confirmação de retirada com assinatura pela portaria
   const [entregaParaRetirada, setEntregaParaRetirada] = useState<Entrega | null>(null);
@@ -194,6 +214,8 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     setWizardStep(1);
     setSubmitError('');
     setSubmitSuccess(false);
+    setWhatsappCopied(false);
+    setSubmitWhatsAppSummary(null);
     setIsWizardOpen(true);
   };
 
@@ -207,14 +229,44 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     setIsSubmitting(true);
     setSubmitError('');
     try {
+      // Busca moradores mais recentes do banco (incluindo WhatsApp recém-cadastrado pelo síndico)
+      let moradoresAtivos = moradoresDoApto.filter((m) => m.status !== 'INATIVO');
+      try {
+        const freshDb = await buscarApartamentoEMoradoresNoBanco(
+          selectedApartamento.numero,
+          selectedApartamento.blocoId
+        );
+        if (freshDb.moradores.length > 0) {
+          moradoresAtivos = freshDb.moradores;
+        }
+      } catch {
+        // Mantém lista local já carregada
+      }
+
+      const principalTagged = moradoresAtivos.find((m) => m.isPrincipal);
+      const notifyOnlyPrincipal = condominio?.notifyMode === 'PRINCIPAL' && Boolean(principalTagged);
+      const moradoresParaNotificar =
+        notifyOnlyPrincipal && principalTagged ? [principalTagged] : moradoresAtivos;
+
+      const moradorComFone =
+        moradoresParaNotificar.find((m) => m.isPrincipal && formatWhatsAppNumber(m.telefone)) ||
+        moradoresParaNotificar.find((m) => Boolean(formatWhatsAppNumber(m.telefone))) ||
+        moradoresAtivos.find((m) => Boolean(formatWhatsAppNumber(m.telefone))) ||
+        null;
+
+      const principalResolved = principalTagged || moradorComFone || moradoresAtivos[0] || moradorPrincipal;
+      const moradorNomeFinal = principalResolved
+        ? principalResolved.nome
+        : `Morador do Apto ${selectedApartamento.numero}`;
+
       const payload: NovaEntregaInput = {
         apartamentoId: selectedApartamento.id,
         apartamentoNumero: selectedApartamento.numero,
         blocoId: selectedApartamento.blocoId,
         blocoNome: selectedApartamento.blocoNome,
-        moradorPrincipalNome: moradorPrincipal ? moradorPrincipal.nome : `Morador do Apto ${selectedApartamento.numero}`,
-        moradorIds: moradoresDoApto.map((m) => m.id),
-        moradorNomes: moradoresDoApto.map((m) => m.nome),
+        moradorPrincipalNome: moradorNomeFinal,
+        moradorIds: moradoresParaNotificar.map((m) => m.id),
+        moradorNomes: moradoresParaNotificar.map((m) => m.nome),
         tipoEntrega: empresaFinal,
         empresaEntrega: empresaFinal,
         fotoUrl: fotoUrl || 'https://images.unsplash.com/photo-1549465220-1a8b9238cd48?w=800&auto=format&fit=crop&q=80',
@@ -222,14 +274,57 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
         registradoPor: currentUser,
       };
 
+      const whatsappRecipients: WhatsAppRecipientSummary[] = moradoresParaNotificar
+        .map((m) => {
+          const digits = formatWhatsAppNumber(m.telefone);
+          if (!digits) return null;
+          return {
+            nome: m.nome,
+            telefone: m.telefone,
+            message: MENSAGEM_PADRAO_RETIRADA,
+            url: buildWhatsAppUrl(digits, MENSAGEM_PADRAO_RETIRADA),
+          };
+        })
+        .filter((item): item is WhatsAppRecipientSummary => item !== null);
+
+      if (whatsappRecipients.length === 0 && moradorComFone) {
+        const digits = formatWhatsAppNumber(moradorComFone.telefone);
+        if (digits) {
+          whatsappRecipients.push({
+            nome: moradorComFone.nome,
+            telefone: moradorComFone.telefone,
+            message: MENSAGEM_PADRAO_RETIRADA,
+            url: buildWhatsAppUrl(digits, MENSAGEM_PADRAO_RETIRADA),
+          });
+        }
+      }
+
+      const primaryRecipient = whatsappRecipients[0];
+
       await registrarNovaEntrega(payload);
+
+      let whatsappAutoOpened = false;
+      if (primaryRecipient?.url) {
+        whatsappAutoOpened = triggerWhatsAppLink(primaryRecipient.url);
+      }
+
+      setWhatsappCopied(false);
+      setSubmitWhatsAppSummary({
+        whatsappUrl: primaryRecipient?.url,
+        whatsappPhone: primaryRecipient?.telefone,
+        whatsappMessage: primaryRecipient?.message,
+        whatsappAutoOpened,
+        whatsappRecipients,
+      });
       setSubmitSuccess(true);
       await loadData();
 
-      setTimeout(() => {
-        setIsWizardOpen(false);
-        setSubmitSuccess(false);
-      }, 1400);
+      if (whatsappRecipients.length === 0) {
+        setTimeout(() => {
+          setIsWizardOpen(false);
+          setSubmitSuccess(false);
+        }, 1600);
+      }
     } catch (err) {
       console.error('Erro ao registrar entrega:', err);
       setSubmitError('Erro ao registrar entrega. Verifique os dados e tente novamente.');
@@ -627,15 +722,113 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
             {/* Conteúdo com Scroll */}
             <div className="p-4 overflow-y-auto flex-1 space-y-4">
               {submitSuccess ? (
-                <div className="py-12 text-center space-y-3">
+                <div className="py-5 text-center space-y-4">
                   <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center animate-bounce">
                     <CheckCircle2 className="w-10 h-10" />
                   </div>
-                  <h4 className="text-xl font-bold text-neutral-800">Entrega Registrada com Sucesso!</h4>
-                  <p className="text-sm text-neutral-600 max-w-xs mx-auto">
-                    Notificação push enviada automaticamente para o morador do Apartamento{' '}
-                    <strong>{selectedApartamento?.numero}</strong>.
-                  </p>
+                  <div>
+                    <h4 className="text-xl font-bold text-neutral-800">Entrega Registrada com Sucesso!</h4>
+                    <p className="text-sm text-neutral-600 max-w-xs mx-auto mt-1">
+                      Notificação push enviada automaticamente para o morador do Apartamento{' '}
+                      <strong>{selectedApartamento?.numero}</strong>.
+                    </p>
+                  </div>
+
+                  {submitWhatsAppSummary?.whatsappUrl && submitWhatsAppSummary?.whatsappMessage ? (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 text-left space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
+                          <MessageCircle className="w-4 h-4 text-emerald-600" />
+                          Aviso WhatsApp ({submitWhatsAppSummary.whatsappPhone})
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            submitWhatsAppSummary.whatsappAutoOpened
+                              ? 'bg-emerald-200 text-emerald-900'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {submitWhatsAppSummary.whatsappAutoOpened
+                            ? 'WhatsApp aberto automaticamente'
+                            : 'Toque abaixo para abrir o WhatsApp'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-900 bg-white rounded-xl p-2.5 border border-emerald-100 leading-relaxed">
+                        {submitWhatsAppSummary.whatsappMessage}
+                      </p>
+                      <div className="flex gap-2">
+                        <a
+                          href={submitWhatsAppSummary.whatsappUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Enviar / Abrir no WhatsApp
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(submitWhatsAppSummary.whatsappMessage || '');
+                            setWhatsappCopied(true);
+                            setTimeout(() => setWhatsappCopied(false), 2500);
+                          }}
+                          className="py-2.5 px-3 bg-white hover:bg-neutral-50 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold flex items-center gap-1"
+                        >
+                          {whatsappCopied ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              Copiar
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      {submitWhatsAppSummary.whatsappRecipients.length > 1 && (
+                        <div className="pt-2 border-t border-emerald-200/70 space-y-1.5">
+                          <span className="text-[11px] font-bold text-emerald-900 block">
+                            Outros moradores vinculados ao apartamento:
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {submitWhatsAppSummary.whatsappRecipients.slice(1).map((rec) => (
+                              <a
+                                key={`${rec.nome}-${rec.telefone}`}
+                                href={rec.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="py-1.5 px-2.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                {rec.nome}
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 max-w-xs mx-auto">
+                      Nenhum WhatsApp cadastrado para este apartamento.
+                    </p>
+                  )}
+
+                  {submitWhatsAppSummary && submitWhatsAppSummary.whatsappRecipients.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsWizardOpen(false);
+                        setSubmitSuccess(false);
+                        setSubmitWhatsAppSummary(null);
+                      }}
+                      className="w-full py-3 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xl text-sm font-bold"
+                    >
+                      Concluir e Fechar
+                    </button>
+                  )}
                 </div>
               ) : (
                 <>
@@ -883,7 +1076,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                       <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 flex items-start gap-2">
                         <Sparkles className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
                         <span>
-                          Ao confirmar, o morador receberá automaticamente uma <strong>notificação push</strong> no celular avisando que a encomenda está na portaria.
+                          Ao confirmar, o morador receberá automaticamente uma <strong>notificação push</strong> no aplicativo e o aviso no <strong>WhatsApp</strong> cadastrado pelo síndico.
                         </span>
                       </div>
 

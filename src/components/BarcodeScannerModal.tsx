@@ -32,6 +32,10 @@ import {
   getMoradores,
   registrarNovaEntrega,
 } from '../services/firebase';
+import {
+  MENSAGEM_PADRAO_RETIRADA,
+  formatWhatsAppNumber,
+} from '../utils/whatsapp';
 
 interface NativeDetectedBarcode {
   rawValue: string;
@@ -494,26 +498,13 @@ function parseBarcodeContent(
   };
 }
 
-function formatWhatsAppNumber(phone?: string): string {
-  if (!phone) return '';
-  const digits = phone.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.length === 10 || digits.length === 11) {
-    return `55${digits}`;
-  }
-  return digits;
-}
-
 function buildWhatsAppMessage(
-  moradorNome: string,
-  apartamentoNumero: string,
-  empresa: string,
-  blocoNome?: string
+  _moradorNome: string,
+  _apartamentoNumero: string,
+  _empresa: string,
+  _blocoNome?: string
 ): string {
-  const localStr = blocoNome
-    ? `Apartamento ${apartamentoNumero} (${blocoNome})`
-    : `Apartamento ${apartamentoNumero}`;
-  return `Olá, ${moradorNome}! Chegou uma entrega para você (${localStr}) da empresa *${empresa}*. Favor retirar na portaria o mais breve possível.`;
+  return MENSAGEM_PADRAO_RETIRADA;
 }
 
 function buildWhatsAppUrl(phoneDigits: string, message: string): string {
