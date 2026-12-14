@@ -215,7 +215,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
           return next;
         });
       }
-      if (a.length > 0 && !userAptoId) setUserAptoId(a[0].id);
+      if (a.length > 0) {
+        setUserAptoId((prev) => (prev && a.some((ap) => ap.id === prev) ? prev : a[0].id));
+      }
     } catch (err) {
       console.error('Erro ao carregar dados administrativos:', err);
     } finally {
@@ -314,13 +316,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
       return;
     }
     try {
-      const apto = apartamentos.find((a) => a.id === userAptoId);
+      const targetAptoId = userAptoId || apartamentos[0]?.id || '';
+      const apto = apartamentos.find((a) => a.id === targetAptoId);
       await addUsuario({
         nome: userNome.trim(),
         email: userEmail.trim(),
         telefone: userTelefone.trim() || '(11) 99999-0000',
         role: userModalRole,
-        apartamentoId: userModalRole === 'MORADOR' ? userAptoId : undefined,
+        apartamentoId: userModalRole === 'MORADOR' ? targetAptoId || undefined : undefined,
         blocoId: userModalRole === 'MORADOR' ? apto?.blocoId : undefined,
         isPrincipal: userModalRole === 'MORADOR' ? userIsPrincipal : undefined,
         status: 'ATIVO',

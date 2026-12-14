@@ -79,6 +79,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
   const [fotoUrl, setFotoUrl] = useState<string>('');
   const [observacao, setObservacao] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState(false);
 
   // Modal de confirmação de retirada com assinatura pela portaria
@@ -191,6 +192,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     setFotoUrl('');
     setObservacao('');
     setWizardStep(1);
+    setSubmitError('');
     setSubmitSuccess(false);
     setIsWizardOpen(true);
   };
@@ -203,6 +205,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     if (!empresaFinal) return;
 
     setIsSubmitting(true);
+    setSubmitError('');
     try {
       const payload: NovaEntregaInput = {
         apartamentoId: selectedApartamento.id,
@@ -229,7 +232,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
       }, 1400);
     } catch (err) {
       console.error('Erro ao registrar entrega:', err);
-      alert('Erro ao registrar entrega. Tente novamente.');
+      setSubmitError('Erro ao registrar entrega. Verifique os dados e tente novamente.');
     } finally {
       setIsSubmitting(false);
     }
@@ -883,6 +886,13 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                           Ao confirmar, o morador receberá automaticamente uma <strong>notificação push</strong> no celular avisando que a encomenda está na portaria.
                         </span>
                       </div>
+
+                      {submitError && (
+                        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs font-semibold text-rose-700 flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{submitError}</span>
+                        </div>
+                      )}
 
                       {/* BOTÃO GRANDE: CONFIRMAR ENTREGA */}
                       <button

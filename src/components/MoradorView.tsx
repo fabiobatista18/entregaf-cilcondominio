@@ -12,8 +12,15 @@ import {
   AlertCircle,
   Camera
 } from 'lucide-react';
-import { User, Entrega, PushNotification } from '../types';
-import { getEntregas, confirmarRetirada, getNotificacoes, marcarNotificacaoLida } from '../services/firebase';
+import { User, Entrega, PushNotification, Condominio } from '../types';
+import {
+  getEntregas,
+  confirmarRetirada,
+  getNotificacoes,
+  marcarNotificacaoLida,
+  getCondominio,
+  getApartamentos,
+} from '../services/firebase';
 
 interface MoradorViewProps {
   currentUser: User;
@@ -24,17 +31,35 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
   currentUser,
   initialSelectedDeliveryId,
 }) => {
+  const [condominio, setCondominio] = useState<Condominio | null>(null);
+  const [unidadeLabel, setUnidadeLabel] = useState<string>('');
   const [entregas, setEntregas] = useState<Entrega[]>([]);
   const [notificacoes, setNotificacoes] = useState<PushNotification[]>([]);
   const [selectedEntrega, setSelectedEntrega] = useState<Entrega | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
   const [activeTab, setActiveTab] = useState<'DISPONIVEIS' | 'HISTORICO'>('DISPONIVEIS');
   const [pushPermissionActive, setPushPermissionActive] = useState(true);
 
   const loadData = async () => {
     try {
-      const allEntregas = await getEntregas();
+      const [allEntregas, condo, aptos] = await Promise.all([
+        getEntregas(),
+        getCondominio(),
+        getApartamentos(),
+      ]);
+      setCondominio(condo);
+
+      const aptoUser = currentUser.apartamentoId
+        ? aptos.find((a) => a.id === currentUser.apartamentoId)
+        : undefined;
+      if (aptoUser) {
+        setUnidadeLabel(
+          `Apto ${aptoUser.numero}${aptoUser.blocoNome ? ` • ${aptoUser.blocoNome}` : ''}`
+        );
+      }
+
       // Filtrar entregas deste morador / apartamento
       const moradorEntregas = allEntregas.filter((e) => {
         const isSameApto = currentUser.apartamentoId && e.apartamentoId === currentUser.apartamentoId;
@@ -78,6 +103,7 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
   const handleConfirmarRetirada = async () => {
     if (!selectedEntrega || isConfirming) return;
     setIsConfirming(true);
+    setConfirmError('');
     try {
       const updated = await confirmarRetirada(selectedEntrega.id, {
         id: currentUser.id,
@@ -88,7 +114,7 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
       await loadData();
     } catch (err) {
       console.error('Erro ao confirmar retirada:', err);
-      alert('Não foi possível confirmar a retirada. Tente novamente.');
+      setConfirmError('Não foi possível confirmar a retirada. Tente novamente.');
     } finally {
       setIsConfirming(false);
     }
@@ -102,7 +128,7 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <span className="text-xs font-semibold text-neutral-500 uppercase tracking-wider block">
-                Condomínio Residencial Jardim
+                {condominio?.nome || 'Condomínio Residencial'}
               </span>
               <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">
                 Olá, {currentUser.nome.split(' ')[0]}!
@@ -112,7 +138,7 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
             <div className="bg-blue-50 border border-blue-200 px-3 py-1 rounded-xl text-right">
               <span className="text-[10px] uppercase font-bold text-blue-600 block">Sua Unidade</span>
               <span className="text-sm font-black text-blue-900">
-                Apto {entregas[0]?.apartamentoNumero || '102'}
+                {unidadeLabel || (entregas[0]?.apartamentoNumero ? `Apto ${entregas[0].apartamentoNumero}` : 'Morador')}
               </span>
             </div>
           </div>
@@ -409,6 +435,11 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
               <div className="text-xs text-neutral-500 bg-neutral-50 p-2 rounded-xl">
                 {selectedEntrega?.empresaEntrega} • Apto {selectedEntrega?.apartamentoNumero}
               </div>
+              {confirmError && (
+                <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl">
+                  {confirmError}
+                </div>
+              )}
             </div>
 
             <div className="flex gap-2 pt-2">

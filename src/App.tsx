@@ -347,24 +347,24 @@ export default function App() {
               <h4 className="font-bold text-sm text-neutral-900">Como Funciona o Fluxo:</h4>
               <ol className="list-decimal list-inside space-y-1.5 pl-1">
                 <li>
-                  <strong>Porteiro:</strong> Clica em <em>"+ NOVA ENTREGA"</em>, escolhe o Bloco e Apartamento (o nome do morador aparece na hora), escolhe a transportadora (Mercado Livre, Shopee, etc.), tira ou faz upload da foto e clica em <em>"CONFIRMAR ENTREGA"</em>.
+                  <strong>Portaria:</strong> Clica em <em>"+ NOVA ENTREGA"</em> ou <em>"LER CÓDIGO DE BARRAS"</em>, seleciona ou lê o apartamento (o morador já aparece na hora) e confirma o registro.
                 </li>
                 <li>
-                  <strong>Push Automático:</strong> Um aviso push realista aparece imediatamente no topo da tela informando que a encomenda está na portaria.
+                  <strong>Aviso Imediato:</strong> O morador recebe o aviso no celular (e no WhatsApp configurado) informando que a encomenda chegou na portaria.
                 </li>
                 <li>
-                  <strong>Morador:</strong> Clica em <em>"Morador"</em> na barra superior ou na notificação, visualiza a foto e clica em <em>"CONFIRMAR RETIRADA"</em> quando descer na portaria.
+                  <strong>Morador:</strong> Acessa com sua conta própria no celular, visualiza a foto da encomenda e acompanha ou confirma a retirada na portaria com assinatura digital.
                 </li>
                 <li>
-                  <strong>Síndico / Admin:</strong> Tem visão completa de gráficos, métricas, blocos, apartamentos, moradores e histórico.
+                  <strong>Síndico / Admin:</strong> Gerencia blocos e apartamentos organizados por pasta, moradores, porteiros, histórico completo e métricas do condomínio.
                 </li>
               </ol>
 
               <h4 className="font-bold text-sm text-neutral-900 pt-2 border-t border-neutral-100">
-                Arquitetura e Firebase:
+                Segurança & Multi-Condomínio:
               </h4>
               <p>
-                O app foi arquitetado com modelo multi-inquilino (<code>condominiumId</code>), regras de segurança <code>firestore.rules</code> e <code>storage.rules</code> rigorosas, e Cloud Function (<code>/functions/index.js</code>) para disparo de notificações push (FCM / Expo Push Notifications).
+                Cada condomínio opera em ambiente totalmente isolado (<code>condominium_id</code>) com autenticação por e-mail/senha, controle de acesso por perfil (Síndico, Portaria e Morador) e armazenamento seguro na nuvem.
               </p>
             </div>
 
