@@ -10,7 +10,10 @@ import {
   Bell, 
   ShieldCheck, 
   AlertCircle,
-  Camera
+  AlertTriangle,
+  Camera,
+  PenLine,
+  FileCheck2
 } from 'lucide-react';
 import { User, Entrega, PushNotification, Condominio } from '../types';
 import {
@@ -21,6 +24,11 @@ import {
   getCondominio,
   getApartamentos,
 } from '../services/firebase';
+import {
+  isEntregaParadaMaisDeUmDia,
+  getTempoParadaLabel,
+} from '../services/overdueReminderService';
+import { SignaturePad } from './SignaturePad';
 
 interface MoradorViewProps {
   currentUser: User;
@@ -37,6 +45,7 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
   const [notificacoes, setNotificacoes] = useState<PushNotification[]>([]);
   const [selectedEntrega, setSelectedEntrega] = useState<Entrega | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [assinaturaRetirada, setAssinaturaRetirada] = useState<string | null>(null);
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState('');
   const [activeTab, setActiveTab] = useState<'DISPONIVEIS' | 'HISTORICO'>('DISPONIVEIS');
@@ -99,22 +108,38 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
     [entregas]
   );
 
-  // Ação de confirmar retirada
+  const entregasParadas = useMemo(
+    () => entregasDisponiveis.filter((e) => isEntregaParadaMaisDeUmDia(e)),
+    [entregasDisponiveis]
+  );
+
+  // Ação de confirmar retirada com assinatura digital obrigatória no app
   const handleConfirmarRetirada = async () => {
     if (!selectedEntrega || isConfirming) return;
+    if (!assinaturaRetirada) {
+      setConfirmError('Assine na tela antes de confirmar a retirada para encerrar as notificações.');
+      return;
+    }
     setIsConfirming(true);
     setConfirmError('');
     try {
-      const updated = await confirmarRetirada(selectedEntrega.id, {
-        id: currentUser.id,
-        nome: currentUser.nome,
-      });
+      const updated = await confirmarRetirada(
+        selectedEntrega.id,
+        {
+          id: currentUser.id,
+          nome: currentUser.nome,
+        },
+        assinaturaRetirada
+      );
       setSelectedEntrega(updated);
+      setAssinaturaRetirada(null);
       setShowConfirmModal(false);
       await loadData();
     } catch (err) {
       console.error('Erro ao confirmar retirada:', err);
-      setConfirmError('Não foi possível confirmar a retirada. Tente novamente.');
+      setConfirmError(
+        err instanceof Error ? err.message : 'Não foi possível confirmar a retirada. Tente novamente.'
+      );
     } finally {
       setIsConfirming(false);
     }
@@ -191,6 +216,25 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
 
       {/* Lista de Encomendas do Morador */}
       <main className="max-w-md mx-auto px-4 pt-5 space-y-4">
+        {activeTab === 'DISPONIVEIS' && entregasParadas.length > 0 && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 shadow-xs flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="text-xs text-rose-900 space-y-1">
+              <div className="font-bold text-sm text-rose-950">
+                {entregasParadas.length === 1
+                  ? 'Você tem 1 encomenda parada há mais de 1 dia!'
+                  : `Você tem ${entregasParadas.length} encomendas paradas há mais de 1 dia!`}
+              </div>
+              <p className="leading-relaxed text-rose-800">
+                Os avisos diários continuam ativos até que a retirada seja feita e confirmada com{' '}
+                <strong>assinatura digital no aplicativo</strong>.
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold tracking-wide text-neutral-700 uppercase">
             {activeTab === 'DISPONIVEIS' ? 'Suas entregas na portaria' : 'Histórico de recebidas'}
@@ -223,29 +267,51 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
         ) : (
           (activeTab === 'DISPONIVEIS' ? entregasDisponiveis : entregasHistorico).map((entrega) => {
             const isAguardando = entrega.status === 'AGUARDANDO_RETIRADA';
+            const isParada = isEntregaParadaMaisDeUmDia(entrega);
+            const paradaLabel = getTempoParadaLabel(entrega);
             return (
               /* Cartão de Encomenda conforme especificação do usuário */
               <div
                 key={entrega.id}
-                className="bg-white rounded-3xl p-5 shadow-sm border border-neutral-200/80 hover:border-neutral-300 transition-all space-y-4"
+                className={`bg-white rounded-3xl p-5 shadow-sm transition-all space-y-4 ${
+                  isParada
+                    ? 'border-2 border-rose-300 ring-1 ring-rose-100'
+                    : 'border border-neutral-200/80 hover:border-neutral-300'
+                }`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <span className="text-lg">📦</span>
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-600">
-                      {isAguardando ? 'NOVA ENTREGA' : 'ENTREGA RETIRADA'}
+                    <span
+                      className={`text-xs font-bold uppercase tracking-wider ${
+                        isParada ? 'text-rose-600' : 'text-amber-600'
+                      }`}
+                    >
+                      {isParada
+                        ? 'RETIRADA PENDENTE'
+                        : isAguardando
+                        ? 'NOVA ENTREGA'
+                        : 'ENTREGA RETIRADA'}
                     </span>
                   </div>
 
-                  <span
-                    className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                      isAguardando
-                        ? 'bg-amber-100 text-amber-900 animate-pulse'
-                        : 'bg-emerald-100 text-emerald-900'
-                    }`}
-                  >
-                    {isAguardando ? '🟠 Aguardando retirada' : '🟢 Retirada'}
-                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isParada && (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200 flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3" />
+                        {paradaLabel}
+                      </span>
+                    )}
+                    <span
+                      className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                        isAguardando
+                          ? 'bg-amber-100 text-amber-900 animate-pulse'
+                          : 'bg-emerald-100 text-emerald-900'
+                      }`}
+                    >
+                      {isAguardando ? '🟠 Aguardando retirada' : '🟢 Retirada'}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-start justify-between gap-4">
@@ -385,25 +451,53 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
                 </div>
 
                 {selectedEntrega.status === 'RETIRADA' && (
-                  <div className="pt-2 border-t border-neutral-200 bg-emerald-50/50 p-2.5 rounded-xl text-xs text-emerald-900 space-y-0.5">
+                  <div className="pt-2 border-t border-neutral-200 bg-emerald-50/50 p-2.5 rounded-xl text-xs text-emerald-900 space-y-1.5">
                     <span className="font-bold flex items-center gap-1 text-emerald-800">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Encomenda Retirada
                     </span>
                     <div>Retirada em: {selectedEntrega.dataRetirada} às {selectedEntrega.horaRetirada}</div>
                     <div>Confirmada por: {selectedEntrega.retiradoPorNome || currentUser.nome}</div>
+                    {selectedEntrega.assinaturaUrl && (
+                      <div className="pt-1.5">
+                        <span className="text-[11px] font-semibold text-emerald-800 flex items-center gap-1 mb-1">
+                          <FileCheck2 className="w-3.5 h-3.5" /> Assinatura registrada:
+                        </span>
+                        <img
+                          src={selectedEntrega.assinaturaUrl}
+                          alt="Assinatura de retirada"
+                          className="w-full max-h-24 object-contain bg-white rounded-lg border border-emerald-200 p-1"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
+
+              {isEntregaParadaMaisDeUmDia(selectedEntrega) && (
+                <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-900 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block">{getTempoParadaLabel(selectedEntrega)} na portaria</strong>
+                    <span>
+                      Os lembretes continuam diariamente até que você retire e assine a confirmação abaixo.
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Botão de Confirmar Retirada */}
               {selectedEntrega.status === 'AGUARDANDO_RETIRADA' ? (
                 <button
                   type="button"
-                  onClick={() => setShowConfirmModal(true)}
+                  onClick={() => {
+                    setAssinaturaRetirada(null);
+                    setConfirmError('');
+                    setShowConfirmModal(true);
+                  }}
                   className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-base rounded-2xl shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
                 >
-                  <CheckCircle2 className="w-5 h-5" />
-                  CONFIRMAR RETIRADA
+                  <PenLine className="w-5 h-5" />
+                  ASSINAR E CONFIRMAR RETIRADA
                 </button>
               ) : (
                 <div className="p-3 bg-neutral-100 rounded-xl text-center text-xs text-neutral-600 font-medium">
@@ -416,33 +510,51 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
       )}
 
       {/* ====================================================================== */}
-      {/* MODAL DE CONFIRMAÇÃO DE RETIRADA (Item 6 da especificação) */}
+      {/* MODAL DE CONFIRMAÇÃO DE RETIRADA COM ASSINATURA DIGITAL OBRIGATÓRIA */}
       {/* ====================================================================== */}
       {showConfirmModal && (
-        <div className="fixed inset-0 z-60 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150">
-            <div className="w-14 h-14 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
-              <CheckCircle2 className="w-8 h-8" />
-            </div>
-
-            <div className="text-center space-y-2">
-              <h3 className="text-lg font-bold text-neutral-900">
-                Confirmar Retirada
-              </h3>
-              <p className="text-sm text-neutral-600">
-                Você confirma que retirou esta encomenda da portaria?
-              </p>
-              <div className="text-xs text-neutral-500 bg-neutral-50 p-2 rounded-xl">
-                {selectedEntrega?.empresaEntrega} • Apto {selectedEntrega?.apartamentoNumero}
-              </div>
-              {confirmError && (
-                <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl">
-                  {confirmError}
+        <div className="fixed inset-0 z-60 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 max-h-[94vh] overflow-y-auto animate-in slide-in-from-bottom sm:zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+                  <PenLine className="w-5 h-5" />
                 </div>
-              )}
+                <div>
+                  <h3 className="text-base font-bold text-neutral-900">Assinar e Confirmar Retirada</h3>
+                  <p className="text-xs text-neutral-500">
+                    {selectedEntrega?.empresaEntrega} • Apto {selectedEntrega?.apartamentoNumero}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConfirmModal(false)}
+                className="p-1.5 text-neutral-400 hover:text-neutral-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <div className="flex gap-2 pt-2">
+            <p className="text-xs text-neutral-600">
+              Para encerrar as notificações desta encomenda, assine no quadro abaixo confirmando o recebimento:
+            </p>
+
+            <SignaturePad onSignatureChange={setAssinaturaRetirada} />
+
+            {!assinaturaRetirada && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
+                A assinatura na tela é obrigatória para confirmar a retirada e parar os avisos diários.
+              </p>
+            )}
+
+            {confirmError && (
+              <div className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl">
+                {confirmError}
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setShowConfirmModal(false)}
@@ -452,11 +564,11 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isConfirming}
+                disabled={!assinaturaRetirada || isConfirming}
                 onClick={handleConfirmarRetirada}
-                className="flex-1 py-3 px-4 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 shadow-md shadow-emerald-200 text-sm flex items-center justify-center gap-1.5"
+                className="flex-1 py-3 px-4 bg-emerald-600 disabled:opacity-50 disabled:pointer-events-none text-white rounded-xl font-bold hover:bg-emerald-700 shadow-md shadow-emerald-200 text-sm flex items-center justify-center gap-1.5"
               >
-                {isConfirming ? 'CONFIRMANDO...' : 'CONFIRMAR RETIRADA'}
+                {isConfirming ? 'SALVANDO...' : 'CONFIRMAR RETIRADA'}
               </button>
             </div>
           </div>

@@ -390,8 +390,31 @@ export const onPushNotificationReceived = (cb: PushListener) => {
   };
 };
 
-function triggerPushEvent(notif: PushNotification) {
+export function triggerPushEvent(notif: PushNotification) {
   pushListeners.forEach((fn) => fn(notif));
+}
+
+export async function salvarNotificacaoPush(notif: PushNotification, emitToast = true): Promise<void> {
+  const notifs = getLocal<PushNotification[]>(STORAGE_KEY_NOTIFS, []);
+  const existsIdx = notifs.findIndex((n) => n.id === notif.id);
+  if (existsIdx >= 0) {
+    notifs[existsIdx] = notif;
+  } else {
+    notifs.unshift(notif);
+  }
+  setLocal(STORAGE_KEY_NOTIFS, notifs, true);
+
+  if (isSupabaseConfigured() && supabase) {
+    try {
+      await supabase.from('notificacoes').upsert(mapNotificacaoToDb(notif), { onConflict: 'id' });
+    } catch (err) {
+      console.warn('Aviso ao salvar notificação no Supabase:', err);
+    }
+  }
+
+  if (emitToast) {
+    triggerPushEvent(notif);
+  }
 }
 
 // Image compression helper
@@ -1407,6 +1430,11 @@ export async function confirmarRetirada(
   usuario: { id: string; nome: string },
   assinaturaUrl?: string
 ): Promise<Entrega> {
+  const assinaturaLimpa = typeof assinaturaUrl === 'string' ? assinaturaUrl.trim() : '';
+  if (!assinaturaLimpa) {
+    throw new Error('A assinatura digital de retirada no aplicativo é obrigatória para confirmar e encerrar os avisos.');
+  }
+
   const condoId = getActiveCondominiumId();
   let entregas = getLocal<Entrega[]>(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES).filter(
     (e) => e.condominiumId === condoId
@@ -1438,11 +1466,25 @@ export async function confirmarRetirada(
     timestampRetirada: now.getTime(),
     retiradoPorId: usuario.id,
     retiradoPorNome: usuario.nome,
-    ...(assinaturaUrl ? { assinaturaUrl } : {}),
+    assinaturaUrl: assinaturaLimpa,
   };
 
   entregas[index] = updated;
-  setLocalForCondo(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES, condoId, entregas);
+  setLocalForCondo(STORAGE_KEY_DELIVERIES, INITIAL_DELIVERIES, condoId, entregas, true);
+
+  // Encerra imediatamente todas as notificações e lembretes pendentes desta encomenda
+  const notifs = getLocal<PushNotification[]>(STORAGE_KEY_NOTIFS, []);
+  let notifsChanged = false;
+  const updatedNotifs = notifs.map((n) => {
+    if (n.entregaId === entregaId && n.condominiumId === condoId && !n.lida) {
+      notifsChanged = true;
+      return { ...n, lida: true };
+    }
+    return n;
+  });
+  if (notifsChanged) {
+    setLocal(STORAGE_KEY_NOTIFS, updatedNotifs, true);
+  }
 
   if (isSupabaseConfigured() && supabase) {
     try {
@@ -1455,13 +1497,24 @@ export async function confirmarRetirada(
           timestamp_retirada: now.getTime(),
           retirado_por_id: usuario.id,
           retirado_por_nome: usuario.nome,
-          ...(assinaturaUrl ? { assinatura_url: assinaturaUrl } : {}),
+          assinatura_url: assinaturaLimpa,
         })
         .eq('id', entregaId)
         .eq('condominium_id', condoId);
       if (error) console.warn('Erro ao atualizar retirada no Supabase:', error.message);
     } catch (err) {
       console.warn('Erro ao atualizar retirada no Supabase:', err);
+    }
+
+    try {
+      const { error: notifErr } = await supabase
+        .from('notificacoes')
+        .update({ lida: true })
+        .eq('entrega_id', entregaId)
+        .eq('condominium_id', condoId);
+      if (notifErr) console.warn('Erro ao encerrar notificações da entrega no Supabase:', notifErr.message);
+    } catch (err) {
+      console.warn('Erro ao encerrar notificações da entrega no Supabase:', err);
     }
   }
 
@@ -1474,7 +1527,7 @@ export async function confirmarRetirada(
         timestampRetirada: now.getTime(),
         retiradoPorId: usuario.id,
         retiradoPorNome: usuario.nome,
-        ...(assinaturaUrl ? { assinaturaUrl } : {}),
+        assinaturaUrl: assinaturaLimpa,
       });
     } catch (err) {
       console.warn('Erro ao atualizar no Firestore:', err);

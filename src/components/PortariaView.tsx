@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ShieldCheck,
   AlertCircle,
+  AlertTriangle,
   Truck,
   Sparkles,
   ScanBarcode,
@@ -42,10 +43,16 @@ import {
   WhatsAppRecipientSummary,
   formatWhatsAppNumber,
   buildWhatsAppUrl,
+  buildWhatsAppLembreteParada,
   triggerWhatsAppLink,
   prepareWhatsAppWindow,
   closePreparedWhatsAppWindow,
 } from '../utils/whatsapp';
+import {
+  isEntregaParadaMaisDeUmDia,
+  getDiasParada,
+  getTempoParadaLabel,
+} from '../services/overdueReminderService';
 import { CameraCapture } from './CameraCapture';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { SignaturePad } from './SignaturePad';
@@ -81,8 +88,9 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
 
   // Filtros da lista
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'TODAS' | 'AGUARDANDO_RETIRADA' | 'RETIRADA'>('AGUARDANDO_RETIRADA');
+  const [statusFilter, setStatusFilter] = useState<'TODAS' | 'AGUARDANDO_RETIRADA' | 'PARADAS_1DIA' | 'RETIRADA'>('AGUARDANDO_RETIRADA');
   const [dateFilter, setDateFilter] = useState<'TODOS' | 'HOJE' | 'ONTEM' | '7DIAS'>('TODOS');
+  const [cobrarFeedback, setCobrarFeedback] = useState<string>('');
 
   // Modal / Wizard de Nova Entrega
   const [isWizardOpen, setIsWizardOpen] = useState(false);
@@ -173,7 +181,9 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
   const entregasFiltradas = useMemo(() => {
     return entregas.filter((item) => {
       // Filtro de status
-      if (statusFilter !== 'TODAS' && item.status !== statusFilter) {
+      if (statusFilter === 'PARADAS_1DIA') {
+        if (!isEntregaParadaMaisDeUmDia(item)) return false;
+      } else if (statusFilter !== 'TODAS' && item.status !== statusFilter) {
         return false;
       }
 
@@ -386,8 +396,50 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
   };
 
   const totalAguardando = entregas.filter((e) => e.status === 'AGUARDANDO_RETIRADA').length;
+  const totalParadas1Dia = entregas.filter((e) => isEntregaParadaMaisDeUmDia(e)).length;
   const hojeStr = new Date().toLocaleDateString('pt-BR');
   const totalHoje = entregas.filter((e) => e.dataChegada === hojeStr).length;
+
+  const handleCobrarWhatsAppParada = async (entrega: Entrega) => {
+    setCobrarFeedback('');
+    const localCandidatos = moradores.filter(
+      (m) =>
+        m.status !== 'INATIVO' &&
+        (m.apartamentoId === entrega.apartamentoId || entrega.moradorIds?.includes(m.id)) &&
+        Boolean(formatWhatsAppNumber(m.telefone))
+    );
+    const preWin = prepareWhatsAppWindow(localCandidatos.length > 0);
+    try {
+      let candidatos = localCandidatos;
+      if (candidatos.length === 0 && entrega.apartamentoId) {
+        const doBanco = await buscarMoradoresPorApartamentoIdNoBanco(entrega.apartamentoId);
+        candidatos = doBanco.filter(
+          (m) => m.status !== 'INATIVO' && Boolean(formatWhatsAppNumber(m.telefone))
+        );
+      }
+      const alvo = candidatos.find((m) => m.isPrincipal) || candidatos[0];
+      const fone = formatWhatsAppNumber(alvo?.telefone);
+      if (!fone) {
+        closePreparedWhatsAppWindow(preWin);
+        setCobrarFeedback(
+          `Apto ${entrega.apartamentoNumero} (${entrega.moradorPrincipalNome}) não possui WhatsApp cadastrado.`
+        );
+        return;
+      }
+      const diasParados = getDiasParada(entrega);
+      const msg = buildWhatsAppLembreteParada(entrega, diasParados);
+      const url = buildWhatsAppUrl(fone, msg);
+      const abriu = triggerWhatsAppLink(url, preWin);
+      setCobrarFeedback(
+        abriu
+          ? `Lembrete de cobrança preparado no WhatsApp para ${alvo.nome} (Apto ${entrega.apartamentoNumero}).`
+          : `Permita pop-ups no navegador para abrir o WhatsApp de ${alvo.nome}.`
+      );
+    } catch {
+      closePreparedWhatsAppWindow(preWin);
+      setCobrarFeedback('Não foi possível abrir o WhatsApp agora. Tente novamente.');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 pb-20">
@@ -494,6 +546,20 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
             </button>
             <button
               type="button"
+              onClick={() => setStatusFilter('PARADAS_1DIA')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 ${
+                statusFilter === 'PARADAS_1DIA'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : totalParadas1Dia > 0
+                  ? 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'
+                  : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              Paradas +1 dia ({totalParadas1Dia})
+            </button>
+            <button
+              type="button"
               onClick={() => setStatusFilter('TODAS')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 statusFilter === 'TODAS'
@@ -538,6 +604,44 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
           </div>
         </div>
 
+        {totalParadas1Dia > 0 && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs text-rose-900">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong>
+                  {totalParadas1Dia === 1
+                    ? '1 encomenda parada há mais de 1 dia'
+                    : `${totalParadas1Dia} encomendas paradas há mais de 1 dia`}
+                </strong>{' '}
+                sem retirada assinada. Os lembretes continuam ativos para o morador até a assinatura no app.
+              </span>
+            </div>
+            {statusFilter !== 'PARADAS_1DIA' && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('PARADAS_1DIA')}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shrink-0 self-start sm:self-auto"
+              >
+                Ver paradas
+              </button>
+            )}
+          </div>
+        )}
+
+        {cobrarFeedback && (
+          <div className="bg-blue-50 border border-blue-200 text-blue-900 rounded-2xl px-4 py-2.5 mb-4 text-xs font-semibold flex items-center justify-between gap-2">
+            <span>{cobrarFeedback}</span>
+            <button
+              type="button"
+              onClick={() => setCobrarFeedback('')}
+              className="text-blue-600 hover:text-blue-900 p-0.5"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Lista de Entregas */}
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
@@ -545,6 +649,8 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
               <Package className="w-4 h-4 text-blue-600" />
               {statusFilter === 'AGUARDANDO_RETIRADA'
                 ? 'Entregas Aguardando Retirada'
+                : statusFilter === 'PARADAS_1DIA'
+                ? 'Encomendas Paradas (+1 Dia)'
                 : statusFilter === 'RETIRADA'
                 ? 'Histórico de Entregas Retiradas'
                 : 'Todas as Entregas'}
@@ -567,10 +673,16 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
           ) : (
             entregasFiltradas.map((entrega) => {
               const isAguardando = entrega.status === 'AGUARDANDO_RETIRADA';
+              const isParada = isEntregaParadaMaisDeUmDia(entrega);
+              const paradaLabel = getTempoParadaLabel(entrega);
               return (
                 <div
                   key={entrega.id}
-                  className="bg-white rounded-2xl p-4 shadow-sm border border-neutral-200 transition-all hover:border-neutral-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  className={`bg-white rounded-2xl p-4 shadow-sm transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    isParada
+                      ? 'border-2 border-rose-300 ring-1 ring-rose-100'
+                      : 'border border-neutral-200 hover:border-neutral-300'
+                  }`}
                 >
                   <div className="flex items-start gap-3.5">
                     {/* Foto da Encomenda Miniatura */}
@@ -599,6 +711,12 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                         <span className="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold border border-blue-200">
                           Apto {entrega.apartamentoNumero}
                         </span>
+                        {isParada && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold border border-rose-200 inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3" />
+                            {paradaLabel}
+                          </span>
+                        )}
                       </div>
 
                       <div className="text-sm text-neutral-700 font-medium mt-1">
@@ -626,7 +744,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                   </div>
 
                   {/* Lado Direito: Status e Ações */}
-                  <div className="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-neutral-100">
+                  <div className="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap pt-2 sm:pt-0 border-t sm:border-t-0 border-neutral-100">
                     <span
                       className={`text-xs px-3 py-1 rounded-full font-semibold flex items-center gap-1.5 ${
                         isAguardando
@@ -651,6 +769,18 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
                         ? 'Retirada'
                         : 'Cancelada'}
                     </span>
+
+                    {isParada && (
+                      <button
+                        type="button"
+                        onClick={() => handleCobrarWhatsAppParada(entrega)}
+                        className="py-2 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
+                        title="Cobrar retirada via WhatsApp"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Cobrar WhatsApp
+                      </button>
+                    )}
 
                     {/* Botão de Retirada se ainda estiver aguardando */}
                     {isAguardando && (
@@ -1184,7 +1314,7 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
 
             {!assinaturaRetirada && (
               <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
-                Peça ao condômino para assinar no quadro acima para confirmar a retirada na portaria.
+                Peça ao condômino para assinar no quadro acima para confirmar a retirada e encerrar automaticamente os avisos pendentes.
               </p>
             )}
 

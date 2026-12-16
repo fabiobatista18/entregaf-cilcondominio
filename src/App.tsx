@@ -27,6 +27,7 @@ import {
 } from './services/firebase';
 import { supabase } from './services/supabase';
 import { ensureDailyBackup } from './services/backupService';
+import { processarAvisosEncomendasParadas } from './services/overdueReminderService';
 import { PortariaView } from './components/PortariaView';
 import { MoradorView } from './components/MoradorView';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -141,6 +142,28 @@ export default function App() {
       window.clearInterval(intervalId);
       if (updateTimer) window.clearTimeout(updateTimer);
       window.removeEventListener('storage-updated', handleDataSaved);
+    };
+  }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role]);
+
+  // Avisos recorrentes de encomendas paradas há +1 dia (param somente após assinatura de retirada no app)
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+
+    const checkOverdue = () => {
+      if (!active) return;
+      processarAvisosEncomendasParadas(currentUser).catch((err) => {
+        console.warn('Aviso ao verificar encomendas paradas:', err);
+      });
+    };
+
+    const bootTimer = window.setTimeout(checkOverdue, 3500);
+    const intervalId = window.setInterval(checkOverdue, 15 * 60 * 1000);
+
+    return () => {
+      active = false;
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalId);
     };
   }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role]);
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Package, X, ChevronRight, Bell } from 'lucide-react';
+import { Package, X, ChevronRight, AlertTriangle } from 'lucide-react';
 import { PushNotification } from '../types';
 import { onPushNotificationReceived } from '../services/firebase';
 
@@ -16,7 +16,6 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
 
   useEffect(() => {
     const unsubscribe = onPushNotificationReceived((notif) => {
-      // Se tiver morador específico, podemos filtrar ou exibir toast global
       setNotification(notif);
 
       // Reproduzir áudio suave de notificação se permitido
@@ -50,6 +49,10 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
 
   if (!notification) return null;
 
+  const isOverdueReminder =
+    notification.id.startsWith('lembrete_') ||
+    notification.titulo.toUpperCase().includes('PARADA');
+
   return (
     <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-full max-w-md px-4 animate-in slide-in-from-top duration-300">
       <div
@@ -57,17 +60,35 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
           onOpenDelivery(notification.entregaId);
           setNotification(null);
         }}
-        className="cursor-pointer bg-neutral-900/95 text-white rounded-2xl p-4 shadow-2xl border border-neutral-700/80 backdrop-blur-md transition-all hover:scale-[1.01] active:scale-[0.99]"
+        className={`cursor-pointer text-white rounded-2xl p-4 shadow-2xl border backdrop-blur-md transition-all hover:scale-[1.01] active:scale-[0.99] ${
+          isOverdueReminder
+            ? 'bg-neutral-950/95 border-rose-500/70'
+            : 'bg-neutral-900/95 border-neutral-700/80'
+        }`}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center shrink-0 text-blue-400">
-            <Package className="w-5 h-5" />
+          <div
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+              isOverdueReminder
+                ? 'bg-rose-500/20 border-rose-500/50 text-rose-400'
+                : 'bg-blue-500/20 border-blue-500/40 text-blue-400'
+            }`}
+          >
+            {isOverdueReminder ? (
+              <AlertTriangle className="w-5 h-5" />
+            ) : (
+              <Package className="w-5 h-5" />
+            )}
           </div>
 
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5 mb-1">
-              <span className="font-bold text-sm tracking-wide text-amber-400 uppercase flex items-center gap-1">
-                📦 NOVA ENTREGA
+              <span
+                className={`font-bold text-sm tracking-wide uppercase flex items-center gap-1 ${
+                  isOverdueReminder ? 'text-rose-400' : 'text-amber-400'
+                }`}
+              >
+                {notification.titulo || '📦 NOVA ENTREGA'}
               </span>
               <span className="text-xs text-neutral-400">• Agora</span>
             </div>
@@ -81,7 +102,11 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
                 <span>📍 Apto: <strong>{notification.apartamentoNumero}</strong></span>
                 <span>🕐 <strong>{notification.horaChegada}</strong></span>
               </div>
-              <span className="text-blue-400 font-semibold flex items-center gap-0.5 hover:underline">
+              <span
+                className={`font-semibold flex items-center gap-0.5 hover:underline ${
+                  isOverdueReminder ? 'text-rose-300' : 'text-blue-400'
+                }`}
+              >
                 Toque para ver <ChevronRight className="w-3.5 h-3.5" />
               </span>
             </div>

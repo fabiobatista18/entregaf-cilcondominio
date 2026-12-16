@@ -1,3 +1,5 @@
+import type { Entrega } from '../types';
+
 export const MENSAGEM_PADRAO_RETIRADA =
   'Prezado morador chegou uma encomenda sua aqui na portaria , favor vir retirar o mais rápido possivel.';
 
@@ -33,6 +35,17 @@ export function formatWhatsAppNumber(phone?: string): string {
 
 export function buildWhatsAppMessage(): string {
   return MENSAGEM_PADRAO_RETIRADA;
+}
+
+export function buildWhatsAppLembreteParada(
+  entrega: Pick<Entrega, 'empresaEntrega' | 'apartamentoNumero' | 'blocoNome' | 'dataChegada' | 'horaChegada'>,
+  diasParados: number
+): string {
+  const diasLabel = diasParados <= 1 ? 'há 1 dia' : `há ${diasParados} dias`;
+  const unidade = entrega.blocoNome
+    ? `${entrega.blocoNome} - Apto ${entrega.apartamentoNumero}`
+    : `Apto ${entrega.apartamentoNumero}`;
+  return `Prezado morador (${unidade}), sua encomenda de ${entrega.empresaEntrega} (chegou em ${entrega.dataChegada} às ${entrega.horaChegada}) está parada na portaria ${diasLabel} aguardando retirada. Favor retirar e assinar o recebimento no aplicativo para encerrar os avisos.`;
 }
 
 export function buildWhatsAppUrl(phoneDigits: string, message: string): string {

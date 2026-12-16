@@ -34,7 +34,8 @@ import {
   ChevronRight,
   UserPlus,
   Phone,
-  MessageCircle
+  MessageCircle,
+  AlertTriangle
 } from 'lucide-react';
 import { User, Condominio, Bloco, Apartamento, Entrega } from '../types';
 import { 
@@ -54,6 +55,10 @@ import {
   buscarEntregasRetiradasPorApartamento,
   isSupabaseConfigured
 } from '../services/firebase';
+import {
+  isEntregaParadaMaisDeUmDia,
+  getTempoParadaLabel,
+} from '../services/overdueReminderService';
 import { BackupDiarioPanel } from './BackupDiarioPanel';
 
 const LOGO_PRESETS = [
@@ -254,6 +259,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
 
     const totalHoje = entregas.filter((e) => e.dataChegada === hojeStr).length;
     const aguardando = entregas.filter((e) => e.status === 'AGUARDANDO_RETIRADA').length;
+    const paradasMais1Dia = entregas.filter((e) => isEntregaParadaMaisDeUmDia(e)).length;
     const retiradas = entregas.filter((e) => e.status === 'RETIRADA').length;
     const ultimos7Dias = entregas.filter((e) => e.timestampChegada >= seteDiasAtras).length;
     const ultimos30Dias = entregas.filter((e) => e.timestampChegada >= trintaDiasAtras).length;
@@ -267,6 +273,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
     return {
       totalHoje,
       aguardando,
+      paradasMais1Dia,
       retiradas,
       ultimos7Dias,
       ultimos30Dias,
@@ -699,7 +706,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs">
                 <span className="text-xs text-neutral-500 font-semibold uppercase block">Na Portaria</span>
                 <span className="text-2xl font-black text-amber-500 mt-1 block">{stats.aguardando}</span>
-                <span className="text-[11px] text-amber-600 font-medium">aguardando retirada</span>
+                <span className="text-[11px] text-amber-600 font-medium">
+                  {stats.paradasMais1Dia > 0
+                    ? `${stats.paradasMais1Dia} parada(s) há +1 dia`
+                    : 'aguardando retirada'}
+                </span>
               </div>
 
               <div className="bg-white p-4 rounded-2xl border border-neutral-200 shadow-xs">
@@ -720,6 +731,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 <span className="text-[11px] text-neutral-400">volume mensal</span>
               </div>
             </div>
+
+            {stats.paradasMais1Dia > 0 && (
+              <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-3 text-xs text-rose-900">
+                  <div className="w-9 h-9 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <strong className="text-sm text-rose-950 block">
+                      {stats.paradasMais1Dia === 1
+                        ? '1 encomenda parada na portaria há mais de 1 dia'
+                        : `${stats.paradasMais1Dia} encomendas paradas na portaria há mais de 1 dia`}
+                    </strong>
+                    <span className="text-rose-800">
+                      Os avisos diários continuam sendo enviados até a assinatura de retirada no aplicativo.
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFiltroStatusEntrega('PARADAS_1DIA');
+                    setActiveTab('HISTORICO');
+                  }}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shrink-0 self-start sm:self-auto"
+                >
+                  Ver Encomendas Paradas
+                </button>
+              </div>
+            )}
 
             {/* Gráficos e Distribuição */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1291,6 +1332,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 >
                   <option value="TODAS">Todos os Status</option>
                   <option value="AGUARDANDO_RETIRADA">Aguardando Retirada</option>
+                  <option value="PARADAS_1DIA">Paradas (+1 dia)</option>
                   <option value="RETIRADA">Retiradas</option>
                 </select>
               </div>
@@ -1300,7 +1342,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               <div className="divide-y divide-neutral-200">
                 {entregas
                   .filter((e) => {
-                    if (filtroStatusEntrega !== 'TODAS' && e.status !== filtroStatusEntrega) return false;
+                    if (filtroStatusEntrega === 'PARADAS_1DIA') {
+                      if (!isEntregaParadaMaisDeUmDia(e)) return false;
+                    } else if (filtroStatusEntrega !== 'TODAS' && e.status !== filtroStatusEntrega) {
+                      return false;
+                    }
                     if (filtroTexto.trim()) {
                       const q = filtroTexto.toLowerCase();
                       return (
@@ -1312,8 +1358,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                     }
                     return true;
                   })
-                  .map((e) => (
-                    <div key={e.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  .map((e) => {
+                    const isParada = isEntregaParadaMaisDeUmDia(e);
+                    const paradaLabel = getTempoParadaLabel(e);
+                    return (
+                    <div key={e.id} className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isParada ? 'bg-rose-50/40' : ''}`}>
                       <div className="flex items-start gap-3">
                         <div className="w-12 h-12 rounded-xl bg-neutral-100 overflow-hidden shrink-0 border border-neutral-200">
                           <img src={e.fotoUrl} alt="" className="w-full h-full object-cover" />
@@ -1332,17 +1381,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                           )}
                         </div>
                       </div>
-                      <span
-                        className={`text-xs font-bold px-3 py-1 rounded-full whitespace-nowrap self-start sm:self-center ${
-                          e.status === 'AGUARDANDO_RETIRADA'
-                            ? 'bg-amber-100 text-amber-900'
-                            : 'bg-emerald-100 text-emerald-900'
-                        }`}
-                      >
-                        {e.status === 'AGUARDANDO_RETIRADA' ? 'Aguardando' : 'Retirada'}
-                      </span>
+                      <div className="flex items-center gap-2 self-start sm:self-center flex-wrap">
+                        {isParada && (
+                          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-200 inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3" />
+                            {paradaLabel}
+                          </span>
+                        )}
+                        <span
+                          className={`text-xs font-bold px-3 py-1 rounded-full whitespace-nowrap ${
+                            e.status === 'AGUARDANDO_RETIRADA'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-emerald-100 text-emerald-900'
+                          }`}
+                        >
+                          {e.status === 'AGUARDANDO_RETIRADA' ? 'Aguardando' : 'Retirada'}
+                        </span>
+                      </div>
                     </div>
-                  ))}
+                  );
+                  })}
               </div>
             </div>
           </div>
