@@ -154,6 +154,9 @@ export function mapUsuarioFromDb(row: Record<string, any>): User {
     cargo: row.cargo || undefined,
     turno: row.turno || undefined,
     authUserId: row.auth_user_id || undefined,
+    desligadoEm: row.desligado_em || undefined,
+    motivoDesligamento: row.motivo_desligamento || undefined,
+    sessaoRevogadaEm: row.sessao_revogada_em ? Number(row.sessao_revogada_em) : undefined,
   };
 }
 
@@ -174,6 +177,9 @@ export function mapUsuarioToDb(u: User): Record<string, any> {
     cargo: u.cargo || null,
     turno: u.turno || null,
     ...(u.authUserId ? { auth_user_id: u.authUserId } : {}),
+    ...(u.desligadoEm !== undefined ? { desligado_em: u.desligadoEm || null } : {}),
+    ...(u.motivoDesligamento !== undefined ? { motivo_desligamento: u.motivoDesligamento || null } : {}),
+    ...(u.sessaoRevogadaEm !== undefined ? { sessao_revogada_em: u.sessaoRevogadaEm } : {}),
   };
 }
 

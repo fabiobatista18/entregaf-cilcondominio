@@ -21,7 +21,11 @@ import {
   getCondominio,
   restoreAuthenticatedSession,
   buscarCondominioPorCodigo,
+  verificarSessaoAtivaUsuario,
+  setSessionRevokedNotice,
+  isSupabaseConfigured,
 } from './services/firebase';
+import { supabase } from './services/supabase';
 import { ensureDailyBackup } from './services/backupService';
 import { PortariaView } from './components/PortariaView';
 import { MoradorView } from './components/MoradorView';
@@ -58,7 +62,7 @@ export default function App() {
         if (active) setCondominio(condo);
       } catch (err) {
         console.warn('Erro ao inicializar sessão:', err);
-        if (active) setCurrentUser(getCurrentUser());
+        if (active) setCurrentUser(null);
       } finally {
         if (active) setIsAuthChecking(false);
       }
@@ -139,6 +143,71 @@ export default function App() {
       window.removeEventListener('storage-updated', handleDataSaved);
     };
   }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role]);
+
+  // Segurança em tempo real: derruba imediatamente qualquer sessão aberta se o funcionário for desligado/inativado
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+
+    const verifyNow = async () => {
+      const check = await verificarSessaoAtivaUsuario(currentUser);
+      if (!active) return;
+      if (!check.active) {
+        setCurrentUser(null);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        verifyNow();
+      }
+    };
+
+    window.addEventListener('focus', verifyNow);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const guardInterval = window.setInterval(verifyNow, 20000);
+
+    let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        channel = supabase
+          .channel(`user-access-guard-${currentUser.id}`)
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'usuarios',
+              filter: `id=eq.${currentUser.id}`,
+            },
+            (payload) => {
+              const updatedRow = (payload.new || {}) as Record<string, any>;
+              if (updatedRow.status === 'INATIVO') {
+                const motivo = updatedRow.motivo_desligamento
+                  ? `Acesso bloqueado pelo síndico (${updatedRow.motivo_desligamento}).`
+                  : 'Seu acesso foi encerrado pela administração do condomínio.';
+                setSessionRevokedNotice(motivo);
+                logout();
+                if (active) setCurrentUser(null);
+              }
+            }
+          )
+          .subscribe();
+      } catch {
+        // segue com verificação periódica e por foco
+      }
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', verifyNow);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(guardInterval);
+      if (channel && supabase) {
+        supabase.removeChannel(channel).catch(() => {});
+      }
+    };
+  }, [currentUser?.id, currentUser?.condominiumId]);
 
   const handleLogout = () => {
     logout();

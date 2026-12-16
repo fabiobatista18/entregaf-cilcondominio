@@ -18,6 +18,9 @@ export interface User {
   cargo?: string;
   turno?: string;
   authUserId?: string;
+  desligadoEm?: string;
+  motivoDesligamento?: string;
+  sessaoRevogadaEm?: number;
 }
 
 export interface Condominio {

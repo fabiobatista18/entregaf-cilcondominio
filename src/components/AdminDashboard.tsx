@@ -166,6 +166,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const [userAptoId, setUserAptoId] = useState('');
   const [userIsPrincipal, setUserIsPrincipal] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [porteiroDesligarAlvo, setPorteiroDesligarAlvo] = useState<User | null>(null);
+  const [motivoDesligamento, setMotivoDesligamento] = useState('Desligamento / Encerramento de acesso');
+  const [isAlterandoStatus, setIsAlterandoStatus] = useState(false);
 
   // Filtros de busca
   const [filtroTexto, setFiltroTexto] = useState('');
@@ -444,9 +447,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
     setTimeout(() => setCopiedInvite(false), 3000);
   };
 
-  const handleToggleStatus = async (id: string) => {
-    await toggleUsuarioStatus(id);
+  const handleToggleStatus = async (id: string, motivo?: string) => {
+    await toggleUsuarioStatus(id, motivo);
     await loadAll();
+  };
+
+  const handleConfirmarDesligamento = async () => {
+    if (!porteiroDesligarAlvo) return;
+    setIsAlterandoStatus(true);
+    try {
+      await handleToggleStatus(porteiroDesligarAlvo.id, motivoDesligamento);
+      setPorteiroDesligarAlvo(null);
+    } finally {
+      setIsAlterandoStatus(false);
+    }
   };
 
   const handleUpdateNotifyMode = async (mode: 'TODOS' | 'PRINCIPAL') => {
@@ -1174,26 +1188,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
               </button>
             </div>
 
+            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex items-start gap-2.5 text-xs text-emerald-950">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <strong className="font-bold block">Proteção ativa contra acesso de ex-funcionários</strong>
+                <span className="text-emerald-800">
+                  Ao desligar um porteiro, todas as sessões abertas são encerradas automaticamente em segundos e novos cadastros externos só entram após sua liberação aqui.
+                </span>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {porteiros.map((p) => {
                 const entregasDoPorteiro = entregas.filter((e) => e.registradoPorId === p.id);
+                const isAtivo = p.status === 'ATIVO';
+                const isAguardando = !isAtivo && p.motivoDesligamento?.toLowerCase().includes('aprova');
                 return (
                   <div key={p.id} className="bg-white p-5 rounded-3xl border border-neutral-200 shadow-xs space-y-3">
-                    <div className="flex items-start justify-between">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
                         <h4 className="font-bold text-base text-neutral-900">{p.nome}</h4>
                         <div className="text-xs text-neutral-500">{p.email} • {p.telefone}</div>
+                        {p.turno && (
+                          <div className="text-[11px] text-neutral-500 mt-0.5">Turno: {p.turno}</div>
+                        )}
                       </div>
                       <span
-                        className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
-                          p.status === 'ATIVO'
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full shrink-0 ${
+                          isAtivo
                             ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-neutral-100 text-neutral-600'
+                            : isAguardando
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-rose-100 text-rose-800'
                         }`}
                       >
-                        {p.status}
+                        {isAtivo ? 'ATIVO' : isAguardando ? 'AGUARDANDO LIBERAÇÃO' : 'DESLIGADO / BLOQUEADO'}
                       </span>
                     </div>
+
+                    {!isAtivo && (p.desligadoEm || p.motivoDesligamento) && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
+                        {p.desligadoEm && <span className="block font-bold">Bloqueado em {p.desligadoEm}</span>}
+                        {p.motivoDesligamento && <span>Motivo: {p.motivoDesligamento}</span>}
+                      </div>
+                    )}
 
                     <div className="p-3 bg-neutral-50 rounded-2xl border border-neutral-100 flex items-center justify-between text-xs">
                       <span className="text-neutral-600">Entregas registradas por este porteiro:</span>
@@ -1201,13 +1239,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                     </div>
 
                     <div className="flex gap-2 pt-2 border-t border-neutral-100">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleStatus(p.id)}
-                        className="flex-1 py-2 rounded-xl text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 text-neutral-700"
-                      >
-                        {p.status === 'ATIVO' ? 'Desativar Porteiro' : 'Ativar Porteiro'}
-                      </button>
+                      {isAtivo ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPorteiroDesligarAlvo(p);
+                            setMotivoDesligamento('Desligamento / Encerramento de acesso');
+                          }}
+                          className="flex-1 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                        >
+                          Desligar / Bloquear Acesso
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStatus(p.id)}
+                          className="flex-1 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                        >
+                          {isAguardando ? 'Aprovar e Liberar Acesso' : 'Reativar Acesso'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -2054,6 +2105,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                   )}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* MODAL: CONFIRMAR DESLIGAMENTO E BLOQUEIO DE PORTEIRO */}
+      {/* ==================================================== */}
+      {porteiroDesligarAlvo && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+              <div className="flex items-center gap-2 font-bold text-rose-700">
+                <ShieldCheck className="w-5 h-5 text-rose-600" />
+                <span>Desligar Funcionário &amp; Bloquear Acesso</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPorteiroDesligarAlvo(null)}
+                className="p-1 text-neutral-400 hover:text-neutral-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-neutral-700 space-y-2 leading-relaxed">
+              <p>
+                Você está bloqueando o acesso de <strong>{porteiroDesligarAlvo.nome}</strong> ({porteiroDesligarAlvo.email}).
+              </p>
+              <p className="bg-rose-50 border border-rose-200 text-rose-900 p-2.5 rounded-xl font-medium">
+                Todas as sessões ativas desse funcionário no celular ou computador serão desconectadas imediatamente, e novos registros pela tela de login exigirão aprovação sua.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
+                Motivo do bloqueio (opcional)
+              </label>
+              <input
+                type="text"
+                value={motivoDesligamento}
+                onChange={(e) => setMotivoDesligamento(e.target.value)}
+                placeholder="Ex: Desligamento / Fim de contrato"
+                className="w-full p-2.5 bg-neutral-50 border border-neutral-300 rounded-xl text-xs focus:bg-white focus:ring-2 focus:ring-rose-500 focus:outline-hidden"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isAlterandoStatus}
+                onClick={() => setPorteiroDesligarAlvo(null)}
+                className="flex-1 py-2.5 rounded-xl border border-neutral-300 text-xs font-bold text-neutral-700 hover:bg-neutral-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isAlterandoStatus}
+                onClick={handleConfirmarDesligamento}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {isAlterandoStatus ? 'Bloqueando...' : 'Confirmar Desligamento'}
+              </button>
             </div>
           </div>
         </div>

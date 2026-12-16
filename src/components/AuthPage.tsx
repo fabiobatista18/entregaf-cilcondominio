@@ -30,7 +30,8 @@ import {
   getCondominiosPublicos,
   buscarCondominioPorCodigo,
   getEstruturaCondominioPublica,
-  setActiveCondominiumId
+  setActiveCondominiumId,
+  consumeSessionRevokedNotice
 } from '../services/firebase';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -144,6 +145,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
     }
     loadEstrutura();
+
+    const revokedNotice = consumeSessionRevokedNotice();
+    if (revokedNotice) {
+      setMode('LOGIN');
+      setErrorMsg(revokedNotice);
+    }
 
     const handleCondoUpdate = (e: any) => {
       if (e?.detail) {
@@ -281,6 +288,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         condominioNome: selectedRole === 'ADMIN' ? condominioNome.trim() : undefined,
         codigoAcesso: selectedRole === 'ADMIN' ? (novoCodigoAcesso.trim() || undefined) : undefined,
       });
+
+      if (user.requiresAdminApproval) {
+        setSuccessMsg('Cadastro de porteiro enviado! Por segurança, aguarde o síndico liberar seu acesso na aba Porteiros do painel.');
+        setLoginEmail(email.trim());
+        setMode('LOGIN');
+        setIsLoading(false);
+        return;
+      }
 
       if (user.requiresEmailConfirmation) {
         setSuccessMsg('Cadastro criado! Enviamos um link de confirmação para o seu e-mail. Confirme seu e-mail e faça login abaixo.');
@@ -992,6 +1007,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       placeholder="Ex: PRT-08 ou Matrícula"
                       className="w-full p-2.5 bg-white border border-neutral-300 rounded-xl text-xs focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                     />
+                  </div>
+                  <div className="sm:col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 font-medium">
+                    Por segurança, novos cadastros de portaria ficam aguardando liberação do síndico antes do primeiro acesso.
                   </div>
                 </div>
               )}

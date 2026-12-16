@@ -101,8 +101,29 @@ const STORAGE_KEY_USERS = 'entrega_facil_usuarios';
 const STORAGE_KEY_DELIVERIES = 'entrega_facil_entregas';
 const STORAGE_KEY_NOTIFS = 'entrega_facil_notificacoes';
 const STORAGE_KEY_CURRENT_USER = 'entrega_facil_current_user';
+const STORAGE_KEY_SESSION_REVOKED_MSG = 'entrega_facil_session_revoked_msg';
 const STORAGE_KEY_MOTORISTAS = 'entrega_facil_motoristas';
 const STORAGE_KEY_MOTORISTAS_REGISTROS = 'entrega_facil_motoristas_registros';
+
+export function setSessionRevokedNotice(message: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_SESSION_REVOKED_MSG, message);
+  } catch {
+    // ignore
+  }
+}
+
+export function consumeSessionRevokedNotice(): string | null {
+  try {
+    const msg = localStorage.getItem(STORAGE_KEY_SESSION_REVOKED_MSG);
+    if (msg) {
+      localStorage.removeItem(STORAGE_KEY_SESSION_REVOKED_MSG);
+    }
+    return msg;
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_CONDO_ID = 'condo_jardim_01';
 
@@ -1104,7 +1125,7 @@ export async function updateUsuario(id: string, data: Partial<User>): Promise<Us
   return users[index];
 }
 
-export async function toggleUsuarioStatus(id: string): Promise<User> {
+export async function toggleUsuarioStatus(id: string, motivo?: string): Promise<User> {
   const condoId = getActiveCondominiumId();
   let users = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS).filter(
     (u) => u.condominiumId === condoId
@@ -1115,21 +1136,61 @@ export async function toggleUsuarioStatus(id: string): Promise<User> {
     user = users.find((u) => u.id === id);
   }
   if (!user) throw new Error('Usuário não encontrado');
-  user.status = user.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
-  setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
+
+  const nextStatus: 'ATIVO' | 'INATIVO' = user.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
+  const nowBr = new Date().toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 
   if (isSupabaseConfigured() && supabase) {
     try {
+      const { data: rpcUser, error: rpcErr } = await supabase.rpc('desligar_ou_alterar_status_usuario', {
+        p_usuario_id: id,
+        p_novo_status: nextStatus,
+        p_motivo: motivo?.trim() || null,
+      });
+
+      if (!rpcErr && rpcUser) {
+        const mapped = mapUsuarioFromDb(rpcUser);
+        const idx = users.findIndex((u) => u.id === id);
+        if (idx >= 0) users[idx] = mapped;
+        setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
+        return mapped;
+      }
+
+      if (rpcErr && rpcErr.code !== 'PGRST202' && rpcErr.code !== '42883') {
+        throw new Error(rpcErr.message || 'Erro ao alterar status do usuário.');
+      }
+
+      // Fallback caso a nova RPC ainda não tenha sido rodada no Supabase
       const { error } = await supabase
         .from('usuarios')
-        .update({ status: user.status })
+        .update({ status: nextStatus })
         .eq('id', id)
         .eq('condominium_id', condoId);
       if (error) console.warn('Erro ao alterar status no Supabase:', error.message);
     } catch (err) {
+      if (err instanceof Error && !err.message.includes('desligar_ou_alterar_status_usuario')) {
+        throw err;
+      }
       console.warn('Erro ao alterar status no Supabase:', err);
     }
   }
+
+  user.status = nextStatus;
+  if (nextStatus === 'INATIVO') {
+    user.desligadoEm = nowBr;
+    user.motivoDesligamento = motivo?.trim() || undefined;
+    user.sessaoRevogadaEm = Date.now();
+  } else {
+    user.desligadoEm = undefined;
+    user.motivoDesligamento = undefined;
+  }
+  setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
 
   return user;
 }
@@ -1552,7 +1613,10 @@ export interface RegisterData {
   cargo?: string;
 }
 
-export type RegisterResult = User & { requiresEmailConfirmation?: boolean };
+export type RegisterResult = User & {
+  requiresEmailConfirmation?: boolean;
+  requiresAdminApproval?: boolean;
+};
 
 export async function registerUser(data: RegisterData): Promise<RegisterResult> {
   const emailNorm = data.email.trim().toLowerCase();
@@ -1614,6 +1678,16 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
     if (createdCondo) {
       saveCondoInCache(createdCondo);
       window.dispatchEvent(new CustomEvent('condominio-updated', { detail: createdCondo }));
+    }
+
+    // Segurança: conta de portaria criada fora do painel do síndico ou usuário já desligado não entra automaticamente
+    if (newUser.status === 'INATIVO') {
+      await supabase.auth.signOut().catch(() => {});
+      localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      return {
+        ...newUser,
+        requiresAdminApproval: true,
+      };
     }
 
     // Se Supabase exigir confirmação de e-mail antes de liberar a sessão JWT
@@ -1697,6 +1771,7 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
     }
   }
 
+  const isPorteiroSelfSignup = data.role === 'PORTEIRO';
   const newUser: User = {
     id: `user_${Date.now()}`,
     nome: data.nome.trim(),
@@ -1707,7 +1782,8 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
     blocoId: finalBlocoId,
     apartamentoId: finalAptoId,
     isPrincipal: data.isPrincipal ?? data.role === 'MORADOR',
-    status: 'ATIVO',
+    status: isPorteiroSelfSignup ? 'INATIVO' : 'ATIVO',
+    motivoDesligamento: isPorteiroSelfSignup ? 'Aguardando aprovação do síndico' : undefined,
     cargo: data.cargo?.trim(),
     turno: data.turno?.trim(),
     criadoEm: new Date().toISOString().split('T')[0],
@@ -1715,7 +1791,6 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
 
   allUsers.push(newUser);
   setLocal(STORAGE_KEY_USERS, allUsers);
-  setLocal(STORAGE_KEY_CURRENT_USER, newUser);
 
   if (isFirebaseConfigured() && db) {
     try {
@@ -1725,6 +1800,15 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
     }
   }
 
+  if (isPorteiroSelfSignup) {
+    localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+    return {
+      ...newUser,
+      requiresAdminApproval: true,
+    };
+  }
+
+  setLocal(STORAGE_KEY_CURRENT_USER, newUser);
   window.dispatchEvent(new Event('auth-changed'));
   return newUser;
 }
@@ -1800,15 +1884,17 @@ export async function restoreAuthenticatedSession(): Promise<User | null> {
       if (!error && profileData?.usuario) {
         const user = mapUsuarioFromDb(profileData.usuario);
         if (user.status === 'INATIVO') {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut().catch(() => {});
           localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          setSessionRevokedNotice('Seu acesso foi desativado ou desligado pela administração do condomínio.');
           return null;
         }
         if (profileData.condominio) {
           const condo = mapCondominioFromDb(profileData.condominio);
           if (condo.ativo === false) {
-            await supabase.auth.signOut();
+            await supabase.auth.signOut().catch(() => {});
             localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+            setSessionRevokedNotice('Este condomínio está temporariamente suspenso.');
             return null;
           }
           saveCondoInCache(condo);
@@ -1816,11 +1902,106 @@ export async function restoreAuthenticatedSession(): Promise<User | null> {
         localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify(user));
         return user;
       }
+
+      // Se houver erro de rede/offline, só restaura cache local se o usuário não estiver marcado como INATIVO
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const cached = getCurrentUser();
+        if (cached) {
+          const localUsers = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS);
+          const localMatch = localUsers.find((u) => u.id === cached.id);
+          if (cached.status === 'INATIVO' || localMatch?.status === 'INATIVO') {
+            localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+            return null;
+          }
+          return cached;
+        }
+      }
+
+      localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      return null;
     } catch (err) {
       console.warn('Erro ao restaurar sessão Supabase:', err);
+      localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      return null;
     }
   }
-  return getCurrentUser();
+
+  const cached = getCurrentUser();
+  if (!cached) return null;
+  const localUsers = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS);
+  const localMatch = localUsers.find((u) => u.id === cached.id);
+  if (cached.status === 'INATIVO' || localMatch?.status === 'INATIVO') {
+    localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+    setSessionRevokedNotice('Seu acesso foi desativado ou desligado pela administração do condomínio.');
+    return null;
+  }
+  return cached;
+}
+
+export async function verificarSessaoAtivaUsuario(
+  currentUser: User
+): Promise<{ active: boolean; updatedUser?: User; reason?: string }> {
+  // Verifica cache local primeiro (cobre testes locais / desligamento no mesmo navegador)
+  try {
+    const localUsers = getLocal<User[]>(STORAGE_KEY_USERS, INITIAL_USERS);
+    const localMatch = localUsers.find((u) => u.id === currentUser.id);
+    if (localMatch && localMatch.status === 'INATIVO') {
+      const msg = 'Seu acesso foi bloqueado ou desligado pelo síndico do condomínio.';
+      setSessionRevokedNotice(msg);
+      logout();
+      return { active: false, reason: msg };
+    }
+  } catch {
+    // ignore
+  }
+
+  if (isSupabaseConfigured() && supabase) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { active: true };
+    }
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session) {
+        const msg = 'Sua sessão foi encerrada. Faça login novamente.';
+        setSessionRevokedNotice(msg);
+        logout();
+        return { active: false, reason: msg };
+      }
+
+      const { data: profileData, error } = await supabase.rpc('vincular_meu_usuario');
+      if (error || !profileData?.usuario) {
+        return { active: true };
+      }
+
+      const freshUser = mapUsuarioFromDb(profileData.usuario);
+      if (freshUser.status === 'INATIVO') {
+        const msg = freshUser.motivoDesligamento
+          ? `Acesso bloqueado pelo síndico (${freshUser.motivoDesligamento}).`
+          : 'Seu acesso foi encerrado pela administração do condomínio.';
+        setSessionRevokedNotice(msg);
+        logout();
+        return { active: false, reason: msg };
+      }
+
+      if (profileData.condominio) {
+        const condo = mapCondominioFromDb(profileData.condominio);
+        if (condo.ativo === false) {
+          const msg = 'Este condomínio está temporariamente suspenso.';
+          setSessionRevokedNotice(msg);
+          logout();
+          return { active: false, reason: msg };
+        }
+      }
+
+      localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify(freshUser));
+      return { active: true, updatedUser: freshUser };
+    } catch {
+      return { active: true };
+    }
+  }
+
+  return { active: true };
 }
 
 export function getCurrentUser(): User | null {

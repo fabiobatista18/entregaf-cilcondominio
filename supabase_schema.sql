@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
 );
 
 ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS auth_user_id UUID;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS desligado_em TEXT;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS motivo_desligamento TEXT;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS sessao_revogada_em BIGINT NOT NULL DEFAULT 0;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_auth_user_id
   ON public.usuarios (auth_user_id)
@@ -448,7 +451,8 @@ BEGIN
 
   INSERT INTO public.usuarios (
     id, nome, email, telefone, role, condominium_id, bloco_id, apartamento_id,
-    status, fcm_tokens, is_principal, criado_em, cargo, turno, auth_user_id
+    status, fcm_tokens, is_principal, criado_em, cargo, turno, auth_user_id,
+    motivo_desligamento
   ) VALUES (
     v_user_id,
     trim(p_nome),
@@ -458,13 +462,14 @@ BEGIN
     v_condo_id,
     v_bloco_id,
     v_apto_id,
-    'ATIVO',
+    CASE WHEN p_role = 'PORTEIRO' THEN 'INATIVO' ELSE 'ATIVO' END,
     '[]'::jsonb,
     coalesce(p_is_principal, p_role = 'MORADOR'),
     v_today,
     p_cargo,
     p_turno,
-    p_auth_user_id
+    p_auth_user_id,
+    CASE WHEN p_role = 'PORTEIRO' THEN 'Aguardando aprovação do síndico' ELSE NULL END
   )
   RETURNING * INTO v_user;
 
@@ -1053,4 +1058,110 @@ EXCEPTION
   WHEN OTHERS THEN
     NULL;
 END $$;
+
+-- ============================================================================
+-- SEGURANÇA: DESLIGAMENTO E REVOGAÇÃO IMEDIATA DE ACESSO DE FUNCIONÁRIOS
+-- ============================================================================
+
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS desligado_em TEXT;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS motivo_desligamento TEXT;
+ALTER TABLE public.usuarios ADD COLUMN IF NOT EXISTS sessao_revogada_em BIGINT NOT NULL DEFAULT 0;
+
+CREATE OR REPLACE FUNCTION public.desligar_ou_alterar_status_usuario(
+  p_usuario_id TEXT,
+  p_novo_status TEXT,
+  p_motivo TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_condo_id TEXT;
+  v_role TEXT;
+  v_target public.usuarios%ROWTYPE;
+  v_status_norm TEXT;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+  v_now_br TEXT := to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI');
+BEGIN
+  v_condo_id := public.get_my_condominium_id();
+  v_role := public.get_my_role();
+
+  IF v_condo_id IS NULL OR v_role <> 'ADMIN' THEN
+    RAISE EXCEPTION 'Apenas o síndico (ADMIN) pode bloquear ou liberar acessos.';
+  END IF;
+
+  v_status_norm := CASE WHEN upper(trim(coalesce(p_novo_status, ''))) = 'INATIVO' THEN 'INATIVO' ELSE 'ATIVO' END;
+
+  SELECT * INTO v_target
+  FROM public.usuarios
+  WHERE id = p_usuario_id
+    AND condominium_id = v_condo_id
+  LIMIT 1;
+
+  IF v_target.id IS NULL THEN
+    RAISE EXCEPTION 'Usuário não encontrado neste condomínio.';
+  END IF;
+
+  IF v_status_norm = 'INATIVO' AND v_target.auth_user_id = auth.uid() THEN
+    RAISE EXCEPTION 'Você não pode desativar a sua própria conta de síndico.';
+  END IF;
+
+  IF v_status_norm = 'INATIVO' THEN
+    UPDATE public.usuarios
+       SET status = 'INATIVO',
+           desligado_em = v_now_br,
+           motivo_desligamento = nullif(trim(coalesce(p_motivo, '')), ''),
+           sessao_revogada_em = v_now_ms
+     WHERE id = v_target.id
+       AND condominium_id = v_condo_id
+     RETURNING * INTO v_target;
+
+    -- Encerra imediatamente todas as sessões e refresh tokens ativos desse funcionário no servidor
+    IF v_target.auth_user_id IS NOT NULL THEN
+      BEGIN
+        DELETE FROM auth.refresh_tokens WHERE user_id::text = v_target.auth_user_id::text;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END;
+      BEGIN
+        DELETE FROM auth.sessions WHERE user_id = v_target.auth_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END;
+    END IF;
+  ELSE
+    UPDATE public.usuarios
+       SET status = 'ATIVO',
+           desligado_em = NULL,
+           motivo_desligamento = NULL
+     WHERE id = v_target.id
+       AND condominium_id = v_condo_id
+     RETURNING * INTO v_target;
+  END IF;
+
+  RETURN to_jsonb(v_target);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.desligar_ou_alterar_status_usuario(TEXT, TEXT, TEXT) TO authenticated;
+
+-- Habilita Realtime na tabela de usuários para derrubar sessões abertas em tempo real ao desligar um funcionário
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_publication_tables
+      WHERE pubname = 'supabase_realtime'
+        AND schemaname = 'public'
+        AND tablename = 'usuarios'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.usuarios;
+    END IF;
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $$;
+
 
