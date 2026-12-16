@@ -22,6 +22,7 @@ import {
   restoreAuthenticatedSession,
   buscarCondominioPorCodigo,
 } from './services/firebase';
+import { ensureDailyBackup } from './services/backupService';
 import { PortariaView } from './components/PortariaView';
 import { MoradorView } from './components/MoradorView';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -107,6 +108,37 @@ export default function App() {
       setMoradorAptoDesc('');
     }
   }, [currentUser]);
+
+  // Rotina automática de backup diário em segundo plano (Síndico / Portaria)
+  useEffect(() => {
+    if (!currentUser || (currentUser.role !== 'ADMIN' && currentUser.role !== 'PORTEIRO')) {
+      return;
+    }
+
+    const bootTimer = window.setTimeout(() => {
+      ensureDailyBackup(currentUser, { reason: 'BOOT' });
+    }, 2500);
+
+    const intervalId = window.setInterval(() => {
+      ensureDailyBackup(currentUser, { reason: 'SCHEDULED' });
+    }, 30 * 60 * 1000);
+
+    let updateTimer: number | undefined;
+    const handleDataSaved = () => {
+      if (updateTimer) window.clearTimeout(updateTimer);
+      updateTimer = window.setTimeout(() => {
+        ensureDailyBackup(currentUser, { reason: 'DATA_SAVED' });
+      }, 6000);
+    };
+    window.addEventListener('storage-updated', handleDataSaved);
+
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalId);
+      if (updateTimer) window.clearTimeout(updateTimer);
+      window.removeEventListener('storage-updated', handleDataSaved);
+    };
+  }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role]);
 
   const handleLogout = () => {
     logout();

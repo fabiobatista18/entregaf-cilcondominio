@@ -627,3 +627,430 @@ INSERT INTO public.usuarios (id, nome, email, telefone, role, condominium_id, bl
   ('user_morador_maria', 'Maria Santos', 'maria@email.com', '(11) 99456-7890', 'MORADOR', 'condo_jardim_01', 'bloco_a', 'apto_101', 'ATIVO', '["token_device_maria_iphone15"]'::jsonb, TRUE, '2026-02-05'),
   ('user_morador_pedro', 'Pedro Oliveira', 'pedro@email.com', '(11) 99321-7654', 'MORADOR', 'condo_jardim_01', 'bloco_b', 'apto_201', 'ATIVO', '["token_device_pedro_galaxy"]'::jsonb, TRUE, '2026-02-10')
 ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
+-- ROTINA DE BACKUP DIÁRIO AUTOMÁTICO POR CONDOMÍNIO (RETENÇÃO DE 90 DIAS)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.backups_diarios (
+  id TEXT PRIMARY KEY,
+  condominium_id TEXT NOT NULL,
+  data_referencia TEXT NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+  atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+  origem TEXT NOT NULL DEFAULT 'AUTOMATICO' CHECK (origem IN ('AUTOMATICO', 'MANUAL', 'CRON')),
+  criado_por_id TEXT,
+  criado_por_nome TEXT,
+  resumo JSONB NOT NULL DEFAULT '{}'::jsonb,
+  dados JSONB NOT NULL,
+  tamanho_bytes INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backups_diarios_condo_data
+  ON public.backups_diarios (condominium_id, data_referencia);
+
+CREATE INDEX IF NOT EXISTS idx_backups_diarios_condo_criado
+  ON public.backups_diarios (condominium_id, criado_em DESC);
+
+ALTER TABLE public.backups_diarios ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "backups_diarios_select_admin" ON public.backups_diarios;
+CREATE POLICY "backups_diarios_select_admin" ON public.backups_diarios
+  FOR SELECT TO authenticated
+  USING (condominium_id = public.get_my_condominium_id() AND public.get_my_role() = 'ADMIN');
+
+DROP POLICY IF EXISTS "backups_diarios_delete_admin" ON public.backups_diarios;
+CREATE POLICY "backups_diarios_delete_admin" ON public.backups_diarios
+  FOR DELETE TO authenticated
+  USING (condominium_id = public.get_my_condominium_id() AND public.get_my_role() = 'ADMIN');
+
+-- Gera snapshot JSONB completo de um condomínio (uso interno via SECURITY DEFINER)
+CREATE OR REPLACE FUNCTION public.gerar_snapshot_condominio(p_condominium_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_condo JSONB;
+  v_blocos JSONB;
+  v_aptos JSONB;
+  v_usuarios JSONB;
+  v_entregas JSONB;
+  v_notificacoes JSONB;
+  v_motoristas JSONB;
+  v_motoristas_registros JSONB;
+  v_resumo JSONB;
+BEGIN
+  SELECT to_jsonb(c) INTO v_condo
+  FROM public.condominios c
+  WHERE c.id = p_condominium_id;
+
+  IF v_condo IS NULL THEN
+    RAISE EXCEPTION 'Condomínio % não encontrado para backup.', p_condominium_id;
+  END IF;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY b.nome), '[]'::jsonb) INTO v_blocos
+  FROM public.blocos b
+  WHERE b.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.numero), '[]'::jsonb) INTO v_aptos
+  FROM public.apartamentos a
+  WHERE a.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(u) ORDER BY u.nome), '[]'::jsonb) INTO v_usuarios
+  FROM public.usuarios u
+  WHERE u.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.timestamp_chegada DESC), '[]'::jsonb) INTO v_entregas
+  FROM public.entregas e
+  WHERE e.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(n) ORDER BY n.timestamp DESC), '[]'::jsonb) INTO v_notificacoes
+  FROM public.notificacoes n
+  WHERE n.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.nome), '[]'::jsonb) INTO v_motoristas
+  FROM public.motoristas m
+  WHERE m.condominium_id = p_condominium_id;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.timestamp DESC), '[]'::jsonb) INTO v_motoristas_registros
+  FROM public.motoristas_registros r
+  WHERE r.condominium_id = p_condominium_id;
+
+  v_resumo := jsonb_build_object(
+    'blocos', jsonb_array_length(v_blocos),
+    'apartamentos', jsonb_array_length(v_aptos),
+    'usuarios', jsonb_array_length(v_usuarios),
+    'entregas', jsonb_array_length(v_entregas),
+    'notificacoes', jsonb_array_length(v_notificacoes),
+    'motoristas', jsonb_array_length(v_motoristas),
+    'motoristas_registros', jsonb_array_length(v_motoristas_registros)
+  );
+
+  RETURN jsonb_build_object(
+    'versao', 1,
+    'condominium_id', p_condominium_id,
+    'gerado_em', now(),
+    'resumo', v_resumo,
+    'dados', jsonb_build_object(
+      'condominio', v_condo,
+      'blocos', v_blocos,
+      'apartamentos', v_aptos,
+      'usuarios', v_usuarios,
+      'entregas', v_entregas,
+      'notificacoes', v_notificacoes,
+      'motoristas', v_motoristas,
+      'motoristas_registros', v_motoristas_registros
+    )
+  );
+END;
+$$;
+
+-- Executa ou atualiza o backup diário do condomínio do usuário autenticado (ADMIN ou PORTEIRO)
+CREATE OR REPLACE FUNCTION public.executar_backup_diario_meu_condominio(
+  p_forcar BOOLEAN DEFAULT FALSE,
+  p_origem TEXT DEFAULT 'AUTOMATICO'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_user RECORD;
+  v_data_ref TEXT;
+  v_origem_norm TEXT;
+  v_existing public.backups_diarios%ROWTYPE;
+  v_snapshot JSONB;
+  v_dados JSONB;
+  v_resumo JSONB;
+  v_tamanho INTEGER;
+  v_backup_id TEXT;
+  v_saved public.backups_diarios%ROWTYPE;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Sessão não autenticada.';
+  END IF;
+
+  SELECT id, nome, role, condominium_id
+  INTO v_user
+  FROM public.usuarios
+  WHERE auth_user_id = auth.uid()
+    AND status = 'ATIVO'
+  LIMIT 1;
+
+  IF v_user IS NULL OR v_user.role NOT IN ('ADMIN', 'PORTEIRO') THEN
+    RAISE EXCEPTION 'Apenas síndico ou portaria podem executar backup do condomínio.';
+  END IF;
+
+  v_data_ref := to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD');
+  v_origem_norm := CASE WHEN upper(coalesce(p_origem, '')) = 'MANUAL' THEN 'MANUAL' ELSE 'AUTOMATICO' END;
+
+  SELECT * INTO v_existing
+  FROM public.backups_diarios
+  WHERE condominium_id = v_user.condominium_id
+    AND data_referencia = v_data_ref
+  LIMIT 1;
+
+  -- Em chamadas automáticas, se já foi atualizado nos últimos 5 minutos, evita reprocessamento repetido
+  IF v_existing.id IS NOT NULL AND NOT coalesce(p_forcar, FALSE) THEN
+    IF v_existing.atualizado_em > (now() - INTERVAL '5 minutes') THEN
+      RETURN jsonb_build_object(
+        'id', v_existing.id,
+        'condominium_id', v_existing.condominium_id,
+        'data_referencia', v_existing.data_referencia,
+        'criado_em', v_existing.criado_em,
+        'atualizado_em', v_existing.atualizado_em,
+        'origem', v_existing.origem,
+        'resumo', v_existing.resumo,
+        'tamanho_bytes', v_existing.tamanho_bytes,
+        'reutilizado', TRUE
+      );
+    END IF;
+  END IF;
+
+  v_snapshot := public.gerar_snapshot_condominio(v_user.condominium_id);
+  v_dados := v_snapshot->'dados';
+  v_resumo := v_snapshot->'resumo';
+  v_tamanho := octet_length(v_dados::text);
+  v_backup_id := coalesce(v_existing.id, 'bkp_' || v_user.condominium_id || '_' || replace(v_data_ref, '-', ''));
+
+  INSERT INTO public.backups_diarios (
+    id, condominium_id, data_referencia, criado_em, atualizado_em,
+    origem, criado_por_id, criado_por_nome, resumo, dados, tamanho_bytes
+  ) VALUES (
+    v_backup_id, v_user.condominium_id, v_data_ref, now(), now(),
+    v_origem_norm, v_user.id, v_user.nome, v_resumo, v_dados, v_tamanho
+  )
+  ON CONFLICT (condominium_id, data_referencia) DO UPDATE SET
+    atualizado_em = now(),
+    origem = CASE WHEN excluded.origem = 'MANUAL' THEN 'MANUAL' ELSE public.backups_diarios.origem END,
+    criado_por_id = excluded.criado_por_id,
+    criado_por_nome = excluded.criado_por_nome,
+    resumo = excluded.resumo,
+    dados = excluded.dados,
+    tamanho_bytes = excluded.tamanho_bytes
+  RETURNING * INTO v_saved;
+
+  -- Retenção automática: mantém os últimos 90 dias por condomínio
+  DELETE FROM public.backups_diarios
+  WHERE condominium_id = v_user.condominium_id
+    AND criado_em < (now() - INTERVAL '90 days');
+
+  RETURN jsonb_build_object(
+    'id', v_saved.id,
+    'condominium_id', v_saved.condominium_id,
+    'data_referencia', v_saved.data_referencia,
+    'criado_em', v_saved.criado_em,
+    'atualizado_em', v_saved.atualizado_em,
+    'origem', v_saved.origem,
+    'resumo', v_saved.resumo,
+    'tamanho_bytes', v_saved.tamanho_bytes,
+    'reutilizado', FALSE
+  );
+END;
+$$;
+
+-- Rotina em lote (para pg_cron noturno) que faz backup diário de todos os condomínios ativos
+CREATE OR REPLACE FUNCTION public.executar_backup_diario_todos()
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_condo RECORD;
+  v_data_ref TEXT;
+  v_snapshot JSONB;
+  v_dados JSONB;
+  v_resumo JSONB;
+  v_tamanho INTEGER;
+  v_count INTEGER := 0;
+BEGIN
+  v_data_ref := to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD');
+
+  FOR v_condo IN
+    SELECT id FROM public.condominios WHERE coalesce(ativo, TRUE) = TRUE
+  LOOP
+    v_snapshot := public.gerar_snapshot_condominio(v_condo.id);
+    v_dados := v_snapshot->'dados';
+    v_resumo := v_snapshot->'resumo';
+    v_tamanho := octet_length(v_dados::text);
+
+    INSERT INTO public.backups_diarios (
+      id, condominium_id, data_referencia, criado_em, atualizado_em,
+      origem, criado_por_id, criado_por_nome, resumo, dados, tamanho_bytes
+    ) VALUES (
+      'bkp_' || v_condo.id || '_' || replace(v_data_ref, '-', ''),
+      v_condo.id, v_data_ref, now(), now(),
+      'CRON', 'system_cron', 'Rotina Diária Automática', v_resumo, v_dados, v_tamanho
+    )
+    ON CONFLICT (condominium_id, data_referencia) DO UPDATE SET
+      atualizado_em = now(),
+      resumo = excluded.resumo,
+      dados = excluded.dados,
+      tamanho_bytes = excluded.tamanho_bytes;
+
+    v_count := v_count + 1;
+  END LOOP;
+
+  DELETE FROM public.backups_diarios
+  WHERE criado_em < (now() - INTERVAL '90 days');
+
+  RETURN v_count;
+END;
+$$;
+
+-- Restaura um backup salvo do próprio condomínio (apenas ADMIN)
+CREATE OR REPLACE FUNCTION public.restaurar_backup_condominio(p_backup_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_condo_id TEXT;
+  v_role TEXT;
+  v_backup public.backups_diarios%ROWTYPE;
+  v_dados JSONB;
+BEGIN
+  v_condo_id := public.get_my_condominium_id();
+  v_role := public.get_my_role();
+
+  IF v_condo_id IS NULL OR v_role <> 'ADMIN' THEN
+    RAISE EXCEPTION 'Apenas o síndico (ADMIN) pode restaurar backups.';
+  END IF;
+
+  SELECT * INTO v_backup
+  FROM public.backups_diarios
+  WHERE id = p_backup_id
+    AND condominium_id = v_condo_id
+  LIMIT 1;
+
+  IF v_backup.id IS NULL THEN
+    RAISE EXCEPTION 'Backup não encontrado para este condomínio.';
+  END IF;
+
+  v_dados := v_backup.dados;
+
+  IF jsonb_typeof(v_dados->'condominio') = 'object' THEN
+    INSERT INTO public.condominios
+    SELECT * FROM jsonb_populate_record(NULL::public.condominios, v_dados->'condominio')
+    ON CONFLICT (id) DO UPDATE SET
+      nome = excluded.nome,
+      endereco = excluded.endereco,
+      possui_blocos = excluded.possui_blocos,
+      notify_mode = excluded.notify_mode,
+      logo_url = excluded.logo_url,
+      codigo_acesso = excluded.codigo_acesso,
+      plano = excluded.plano,
+      ativo = excluded.ativo;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'blocos') = 'array' THEN
+    INSERT INTO public.blocos
+    SELECT * FROM jsonb_populate_recordset(NULL::public.blocos, v_dados->'blocos')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      nome = excluded.nome;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'apartamentos') = 'array' THEN
+    INSERT INTO public.apartamentos
+    SELECT * FROM jsonb_populate_recordset(NULL::public.apartamentos, v_dados->'apartamentos')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      bloco_id = excluded.bloco_id,
+      bloco_nome = excluded.bloco_nome,
+      numero = excluded.numero,
+      andar = excluded.andar;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'usuarios') = 'array' THEN
+    INSERT INTO public.usuarios
+    SELECT * FROM jsonb_populate_recordset(NULL::public.usuarios, v_dados->'usuarios')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      nome = excluded.nome,
+      telefone = excluded.telefone,
+      role = excluded.role,
+      bloco_id = excluded.bloco_id,
+      apartamento_id = excluded.apartamento_id,
+      status = excluded.status,
+      is_principal = excluded.is_principal,
+      cargo = excluded.cargo,
+      turno = excluded.turno;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'entregas') = 'array' THEN
+    INSERT INTO public.entregas
+    SELECT * FROM jsonb_populate_recordset(NULL::public.entregas, v_dados->'entregas')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      status = excluded.status,
+      data_retirada = excluded.data_retirada,
+      hora_retirada = excluded.hora_retirada,
+      timestamp_retirada = excluded.timestamp_retirada,
+      retirado_por_id = excluded.retirado_por_id,
+      retirado_por_nome = excluded.retirado_por_nome,
+      observacao = excluded.observacao,
+      assinatura_url = excluded.assinatura_url;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'notificacoes') = 'array' THEN
+    INSERT INTO public.notificacoes
+    SELECT * FROM jsonb_populate_recordset(NULL::public.notificacoes, v_dados->'notificacoes')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      lida = excluded.lida;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'motoristas') = 'array' THEN
+    INSERT INTO public.motoristas
+    SELECT * FROM jsonb_populate_recordset(NULL::public.motoristas, v_dados->'motoristas')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO UPDATE SET
+      nome = excluded.nome,
+      placa_veiculo = excluded.placa_veiculo,
+      empresa = excluded.empresa,
+      ultima_entrega_data = excluded.ultima_entrega_data,
+      ultima_entrega_hora = excluded.ultima_entrega_hora,
+      ultima_entrega_timestamp = excluded.ultima_entrega_timestamp,
+      total_entregas = excluded.total_entregas;
+  END IF;
+
+  IF jsonb_typeof(v_dados->'motoristas_registros') = 'array' THEN
+    INSERT INTO public.motoristas_registros
+    SELECT * FROM jsonb_populate_recordset(NULL::public.motoristas_registros, v_dados->'motoristas_registros')
+    WHERE condominium_id = v_condo_id
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  RETURN jsonb_build_object('restored', TRUE, 'data_referencia', v_backup.data_referencia);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.gerar_snapshot_condominio(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.executar_backup_diario_todos() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.executar_backup_diario_meu_condominio(BOOLEAN, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.restaurar_backup_condominio(TEXT) TO authenticated;
+
+-- Agendamento automático diário às 03:00 UTC (00:00 Brasília) caso pg_cron esteja habilitado no Supabase
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+    PERFORM cron.unschedule('entregafacil-backup-diario')
+    WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'entregafacil-backup-diario');
+
+    PERFORM cron.schedule(
+      'entregafacil-backup-diario',
+      '0 3 * * *',
+      'SELECT public.executar_backup_diario_todos();'
+    );
+  END IF;
+EXCEPTION
+  WHEN OTHERS THEN
+    NULL;
+END $$;
+

@@ -54,6 +54,7 @@ import {
   buscarEntregasRetiradasPorApartamento,
   isSupabaseConfigured
 } from '../services/firebase';
+import { BackupDiarioPanel } from './BackupDiarioPanel';
 
 const LOGO_PRESETS = [
   {
@@ -1608,6 +1609,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
                 Cada condomínio opera de forma isolada pelo seu identificador único (<code>{condominio?.id}</code>) com login autenticado por senha. Envie o código <strong>{condominio?.codigoAcesso || condominio?.id}</strong> para moradores e porteiros acessarem diretamente este condomínio.
               </p>
             </div>
+
+            {/* Bloco 3: Rotina de Backup Diário do Banco de Dados */}
+            <BackupDiarioPanel currentUser={currentUser} condominio={condominio} />
           </div>
         )}
       </main>
