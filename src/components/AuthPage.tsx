@@ -17,9 +17,12 @@ import {
   Sparkles,
   Info,
   ChevronRight,
-  Search
+  Search,
+  Crown,
+  X,
+  ShieldAlert
 } from 'lucide-react';
-import { User, UserRole, Bloco, Apartamento, Condominio } from '../types';
+import { User, UserRole, Bloco, Apartamento, Condominio, PlatformSettings, SuperAdminUser } from '../types';
 import { 
   login, 
   registerUser, 
@@ -33,16 +36,25 @@ import {
   setActiveCondominiumId,
   consumeSessionRevokedNotice
 } from '../services/firebase';
+import {
+  checkSuperAdminSetupStatus,
+  DEFAULT_PLATFORM_SETTINGS,
+  fetchPublicPlatformSettings,
+  loginSuperAdmin,
+  setupLocalSandboxSuperAdmin,
+} from '../services/superAdminService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthPageProps {
   onLoginSuccess: (user: User) => void;
+  onSuperAdminLoginSuccess?: (superAdmin: SuperAdminUser) => void;
   initialMode?: 'LOGIN' | 'REGISTER';
   initialRole?: UserRole;
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ 
   onLoginSuccess, 
+  onSuperAdminLoginSuccess,
   initialMode = 'LOGIN',
   initialRole = 'MORADOR' 
 }) => {
@@ -96,6 +108,59 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [isForgotPassword, setIsForgotPassword] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(DEFAULT_PLATFORM_SETTINGS);
+
+  // Acesso restrito do Super Admin
+  const [showSuperAdminModal, setShowSuperAdminModal] = useState(false);
+  const [saSetupStatus, setSaSetupStatus] = useState<{ configured: boolean; mode: 'SUPABASE' | 'LOCAL' } | null>(null);
+  const [saUsuario, setSaUsuario] = useState('');
+  const [saSenha, setSaSenha] = useState('');
+  const [saNome, setSaNome] = useState('');
+  const [saConfirmarSenha, setSaConfirmarSenha] = useState('');
+  const [saLoading, setSaLoading] = useState(false);
+  const [saError, setSaError] = useState('');
+
+  const handleOpenSuperAdminModal = async () => {
+    setSaError('');
+    setSaSenha('');
+    setSaConfirmarSenha('');
+    setShowSuperAdminModal(true);
+    try {
+      const status = await checkSuperAdminSetupStatus();
+      setSaSetupStatus(status);
+    } catch {
+      setSaSetupStatus({ configured: true, mode: 'SUPABASE' });
+    }
+  };
+
+  const handleSuperAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaError('');
+    setSaLoading(true);
+    try {
+      if (saSetupStatus?.mode === 'LOCAL' && !saSetupStatus.configured) {
+        if (saSenha !== saConfirmarSenha) {
+          throw new Error('As senhas digitadas não conferem.');
+        }
+        const profile = await setupLocalSandboxSuperAdmin({
+          usuario: saUsuario,
+          senha: saSenha,
+          nome: saNome || 'Super Administrador',
+        });
+        setShowSuperAdminModal(false);
+        onSuperAdminLoginSuccess?.(profile);
+        return;
+      }
+
+      const profile = await loginSuperAdmin(saUsuario, saSenha);
+      setShowSuperAdminModal(false);
+      onSuperAdminLoginSuccess?.(profile);
+    } catch (err) {
+      setSaError(err instanceof Error ? err.message : 'Erro ao autenticar Super Admin.');
+    } finally {
+      setSaLoading(false);
+    }
+  };
 
   const selecionarCondominioAtivo = async (target: Condominio) => {
     setActiveCondominiumId(target.id);
@@ -126,11 +191,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           condoAtual = await buscarCondominioPorCodigo(condoCodeParam);
         }
 
-        const [listaCondos, fallbackCondo] = await Promise.all([
+        const [listaCondos, fallbackCondo, pubCfg] = await Promise.all([
           getCondominiosPublicos(),
           condoAtual ? Promise.resolve(condoAtual) : getCondominio(),
+          fetchPublicPlatformSettings(),
         ]);
 
+        setPlatformSettings(pubCfg);
         setCondominiosLista(listaCondos);
         const escolhido = condoAtual || fallbackCondo;
         if (escolhido) {
@@ -257,6 +324,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
 
     // Validações de Síndico
+    if (selectedRole === 'ADMIN' && !platformSettings.permitirAutoCadastroSindico) {
+      setErrorMsg('O cadastro de novos condomínios está restrito ao Super Admin no momento.');
+      return;
+    }
     if (selectedRole === 'ADMIN' && !condominioNome.trim()) {
       setErrorMsg('Informe o nome do novo condomínio que deseja cadastrar.');
       return;
@@ -1017,6 +1088,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               {/* SÍNDICO: CRIAR NOVO CONDOMÍNIO (MULTI-TENANT) */}
               {selectedRole === 'ADMIN' && (
                 <div className="space-y-3">
+                  {!platformSettings.permitirAutoCadastroSindico && (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-medium">
+                      O cadastro público de novos condomínios foi restrito pelo Super Admin. Entre em contato com o suporte
+                      {platformSettings.suporteWhatsapp ? ` (${platformSettings.suporteWhatsapp})` : ''} para liberar seu condomínio.
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-neutral-600 uppercase mb-1">
@@ -1163,8 +1240,152 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </>
             )}
           </p>
+
+          <div className="mt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={handleOpenSuperAdminModal}
+              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-neutral-400 hover:text-indigo-600 transition-colors cursor-pointer px-2.5 py-1 rounded-lg hover:bg-indigo-50/70"
+            >
+              <Crown className="w-3 h-3" />
+              Acesso Super Admin
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Modal de Login Exclusivo do Super Admin */}
+      {showSuperAdminModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5 border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-slate-900 text-indigo-400 flex items-center justify-center">
+                  <Crown className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Painel Super Admin
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Administração global e auditoria dos síndicos
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSuperAdminModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {saSetupStatus?.mode === 'SUPABASE' && !saSetupStatus.configured && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-[11px] text-amber-900 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  Ativação inicial pendente no Supabase
+                </p>
+                <p className="leading-relaxed">
+                  Execute o script SQL atualizado e rode <code className="font-mono bg-amber-100 px-1 rounded">SELECT public.configurar_super_admin(...)</code> no SQL Editor do Supabase para definir seu usuário e senha mestre.
+                </p>
+              </div>
+            )}
+
+            {saSetupStatus?.mode === 'LOCAL' && !saSetupStatus.configured && (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-2xl text-[11px] text-indigo-900">
+                <strong>Primeiro acesso local:</strong> Defina abaixo seu usuário e senha de Super Admin neste navegador.
+              </div>
+            )}
+
+            {saError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-800">
+                {saError}
+              </div>
+            )}
+
+            <form onSubmit={handleSuperAdminSubmit} className="space-y-3.5">
+              {saSetupStatus?.mode === 'LOCAL' && !saSetupStatus.configured && (
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Seu Nome
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={saNome}
+                    onChange={(e) => setSaNome(e.target.value)}
+                    placeholder="Ex: Administrador Geral"
+                    className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                  Usuário Super Admin
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  autoComplete="username"
+                  value={saUsuario}
+                  onChange={(e) => setSaUsuario(e.target.value)}
+                  placeholder="Digite seu usuário"
+                  className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                  Senha
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="current-password"
+                  value={saSenha}
+                  onChange={(e) => setSaSenha(e.target.value)}
+                  placeholder="Digite sua senha"
+                  className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm"
+                />
+              </div>
+
+              {saSetupStatus?.mode === 'LOCAL' && !saSetupStatus.configured && (
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Confirmar Senha
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={saConfirmarSenha}
+                    onChange={(e) => setSaConfirmarSenha(e.target.value)}
+                    placeholder="Repita a senha"
+                    className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={saLoading}
+                className="w-full py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold shadow-lg cursor-pointer disabled:opacity-60"
+              >
+                {saLoading
+                  ? 'Validando acesso...'
+                  : saSetupStatus?.mode === 'LOCAL' && !saSetupStatus.configured
+                  ? 'Criar Conta & Entrar no Super Admin'
+                  : 'Entrar no Painel Super Admin'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

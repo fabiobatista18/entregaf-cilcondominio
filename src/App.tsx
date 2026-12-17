@@ -10,9 +10,10 @@ import {
   CheckCircle2, 
   X, 
   Info,
-  ChevronRight
+  ChevronRight,
+  Megaphone
 } from 'lucide-react';
-import { User, UserRole, Entrega, Condominio } from './types';
+import { User, UserRole, Entrega, Condominio, PlatformSettings, SuperAdminUser } from './types';
 import {
   getCurrentUser,
   logout,
@@ -28,9 +29,16 @@ import {
 import { supabase } from './services/supabase';
 import { ensureDailyBackup } from './services/backupService';
 import { processarAvisosEncomendasParadas } from './services/overdueReminderService';
+import {
+  DEFAULT_PLATFORM_SETTINGS,
+  fetchPublicPlatformSettings,
+  logoutSuperAdmin,
+  restoreSuperAdminSession,
+} from './services/superAdminService';
 import { PortariaView } from './components/PortariaView';
 import { MoradorView } from './components/MoradorView';
 import { AdminDashboard } from './components/AdminDashboard';
+import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { AuthPage } from './components/AuthPage';
 import { PushNotificationToast } from './components/PushNotificationToast';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -38,7 +46,10 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [superAdminUser, setSuperAdminUser] = useState<SuperAdminUser | null>(null);
   const [condominio, setCondominio] = useState<Condominio | null>(null);
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(DEFAULT_PLATFORM_SETTINGS);
+  const [globalNoticeDismissed, setGlobalNoticeDismissed] = useState(false);
   const [isAuthChecking, setIsAuthChecking] = useState(true);
   const [openedDelivery, setOpenedDelivery] = useState<Entrega | null>(null);
   const [showInfoModal, setShowInfoModal] = useState(false);
@@ -56,8 +67,16 @@ export default function App() {
           await buscarCondominioPorCodigo(condoCodeParam);
         }
 
-        const user = await restoreAuthenticatedSession();
+        const [saSession, user, pubCfg] = await Promise.all([
+          restoreSuperAdminSession(),
+          restoreAuthenticatedSession(),
+          fetchPublicPlatformSettings(),
+        ]);
         if (!active) return;
+        setPlatformSettings(pubCfg);
+        if (saSession) {
+          setSuperAdminUser(saSession);
+        }
         setCurrentUser(user);
         const condo = await getCondominio();
         if (active) setCondominio(condo);
@@ -91,12 +110,20 @@ export default function App() {
         if (active) setCondominio(c);
       });
     };
+    const handlePlatformSettingsUpdate = (e: any) => {
+      if (e?.detail) {
+        setPlatformSettings(e.detail);
+        setGlobalNoticeDismissed(false);
+      }
+    };
     window.addEventListener('auth-changed', handleAuthChange);
     window.addEventListener('condominio-updated', handleCondoUpdate);
+    window.addEventListener('platform-settings-updated', handlePlatformSettingsUpdate);
     return () => {
       active = false;
       window.removeEventListener('auth-changed', handleAuthChange);
       window.removeEventListener('condominio-updated', handleCondoUpdate);
+      window.removeEventListener('platform-settings-updated', handlePlatformSettingsUpdate);
     };
   }, []);
 
@@ -117,6 +144,9 @@ export default function App() {
   // Rotina automática de backup diário em segundo plano (Síndico / Portaria)
   useEffect(() => {
     if (!currentUser || (currentUser.role !== 'ADMIN' && currentUser.role !== 'PORTEIRO')) {
+      return;
+    }
+    if (platformSettings.backupAutomaticoGlobal === false) {
       return;
     }
 
@@ -143,7 +173,7 @@ export default function App() {
       if (updateTimer) window.clearTimeout(updateTimer);
       window.removeEventListener('storage-updated', handleDataSaved);
     };
-  }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role]);
+  }, [currentUser?.id, currentUser?.condominiumId, currentUser?.role, platformSettings.backupAutomaticoGlobal]);
 
   // Avisos recorrentes de encomendas paradas há +1 dia (param somente após assinatura de retirada no app)
   useEffect(() => {
@@ -246,6 +276,11 @@ export default function App() {
     }
   };
 
+  const handleSuperAdminLogout = async () => {
+    await logoutSuperAdmin();
+    setSuperAdminUser(null);
+  };
+
   if (isAuthChecking) {
     return (
       <div className="min-h-screen bg-neutral-900 flex items-center justify-center text-white">
@@ -254,9 +289,28 @@ export default function App() {
     );
   }
 
+  // Painel exclusivo do Super Admin (separado das contas de condomínio)
+  if (superAdminUser) {
+    return (
+      <>
+        <SuperAdminDashboard
+          superAdmin={superAdminUser}
+          onLogout={handleSuperAdminLogout}
+          onProfileUpdated={(updated) => setSuperAdminUser(updated)}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   // Se não estiver logado, exibe tela de login e cadastro com suporte aos 3 perfis
   if (!currentUser) {
-    return <AuthPage onLoginSuccess={(user) => setCurrentUser(user)} />;
+    return (
+      <AuthPage
+        onLoginSuccess={(user) => setCurrentUser(user)}
+        onSuperAdminLoginSuccess={(sa) => setSuperAdminUser(sa)}
+      />
+    );
   }
 
   const roleBadgeStyle = {
@@ -358,6 +412,26 @@ export default function App() {
           </button>
         </div>
       </nav>
+
+      {/* Comunicado Global configurado pelo Super Admin */}
+      {platformSettings.avisoGlobalAtivo && platformSettings.avisoGlobalMensagem && !globalNoticeDismissed && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Megaphone className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="font-semibold truncate sm:whitespace-normal">
+              {platformSettings.avisoGlobalMensagem}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGlobalNoticeDismissed(true)}
+            className="p-1 text-amber-700 hover:bg-amber-100 rounded-lg shrink-0 cursor-pointer"
+            title="Fechar aviso"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Renderização Condicional da Tela Baseada no Perfil */}
       <div className="flex-1">

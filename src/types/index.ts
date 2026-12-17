@@ -99,11 +99,60 @@ export interface PushNotification {
 export interface AuditLog {
   id: string;
   condominiumId: string;
+  condominioNome?: string;
   acao: string;
   usuarioId: string;
   usuarioNome: string;
+  usuarioRole?: string;
+  entidade?: string;
   detalhes: string;
+  dadosResumo?: Record<string, unknown> | null;
   timestamp: number;
+}
+
+export interface SuperAdminUser {
+  id: string;
+  usuario: string;
+  nome: string;
+  email?: string;
+  ultimoAcesso?: string;
+}
+
+export interface SuperAdminCondoSummary extends Condominio {
+  totalBlocos: number;
+  totalApartamentos: number;
+  totalMoradores: number;
+  totalPorteiros: number;
+  totalSindicos: number;
+  sindicoNome?: string;
+  sindicoEmail?: string;
+  sindicoTelefone?: string;
+  totalEntregas: number;
+  aguardandoRetirada: number;
+  paradasMais1Dia: number;
+  ultimoBackupData?: string;
+  ultimoBackupEm?: string;
+}
+
+export interface SuperAdminOverviewData {
+  condominios: SuperAdminCondoSummary[];
+  usuarios: User[];
+  entregas: Entrega[];
+  auditLogs: AuditLog[];
+}
+
+export interface PlatformSettings {
+  nomePlataforma: string;
+  suporteEmail: string;
+  suporteWhatsapp: string;
+  permitirAutoCadastroSindico: boolean;
+  planoPadraoNovosCondos: 'BASICO' | 'PRO' | 'ENTERPRISE';
+  horasAvisoEncomendaParada: number;
+  diasRetencaoAuditoria: number;
+  backupAutomaticoGlobal: boolean;
+  avisoGlobalAtivo: boolean;
+  avisoGlobalMensagem: string;
+  atualizadoEm?: string;
 }
 
 export interface Motorista {

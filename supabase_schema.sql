@@ -1164,4 +1164,1080 @@ EXCEPTION
     NULL;
 END $$;
 
+-- ============================================================================
+-- SUPER ADMIN & AUDITORIA DE AÇÕES DOS SÍNDICOS (MULTI-CONDOMÍNIO)
+-- ============================================================================
 
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Tabela de contas Super Admin (protegida sem políticas públicas diretas)
+CREATE TABLE IF NOT EXISTS public.super_admin_contas (
+  id TEXT PRIMARY KEY,
+  usuario TEXT NOT NULL,
+  nome TEXT NOT NULL,
+  email TEXT,
+  senha_hash TEXT NOT NULL,
+  ativo BOOLEAN NOT NULL DEFAULT TRUE,
+  ultimo_acesso TIMESTAMPTZ,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_super_admin_usuario_lower
+  ON public.super_admin_contas (lower(usuario));
+
+-- Sessões temporárias do Super Admin (token opaco gerado no servidor)
+CREATE TABLE IF NOT EXISTS public.super_admin_sessoes (
+  token TEXT PRIMARY KEY,
+  super_admin_id TEXT NOT NULL REFERENCES public.super_admin_contas(id) ON DELETE CASCADE,
+  expira_em TIMESTAMPTZ NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_super_admin_sessoes_expira
+  ON public.super_admin_sessoes (expira_em);
+
+-- Tabela de Auditoria (registra automaticamente tudo que o síndico e a portaria fazem)
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+  id TEXT PRIMARY KEY,
+  condominium_id TEXT NOT NULL,
+  condominio_nome TEXT,
+  acao TEXT NOT NULL,
+  entidade TEXT,
+  usuario_id TEXT NOT NULL,
+  usuario_nome TEXT NOT NULL,
+  usuario_role TEXT,
+  detalhes TEXT NOT NULL,
+  dados_resumo JSONB,
+  timestamp BIGINT NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_ts
+  ON public.audit_logs (timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_condo_ts
+  ON public.audit_logs (condominium_id, timestamp DESC);
+
+ALTER TABLE public.super_admin_contas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.super_admin_sessoes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+
+-- Função para cadastrar ou atualizar usuário/senha do Super Admin exclusivamente pelo SQL Editor / servidor
+CREATE OR REPLACE FUNCTION public.configurar_super_admin(
+  p_usuario TEXT,
+  p_senha TEXT,
+  p_nome TEXT DEFAULT 'Super Administrador',
+  p_email TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_usuario_norm TEXT := lower(trim(coalesce(p_usuario, '')));
+  v_email_norm TEXT := nullif(lower(trim(coalesce(p_email, ''))), '');
+  v_nome_norm TEXT := coalesce(nullif(trim(p_nome), ''), 'Super Administrador');
+  v_hash TEXT;
+  v_id TEXT;
+BEGIN
+  IF length(v_usuario_norm) < 3 THEN
+    RAISE EXCEPTION 'Informe um usuário com pelo menos 3 caracteres.';
+  END IF;
+  IF length(coalesce(p_senha, '')) < 6 THEN
+    RAISE EXCEPTION 'A senha do Super Admin deve ter pelo menos 6 caracteres.';
+  END IF;
+
+  v_hash := crypt(p_senha, gen_salt('bf', 10));
+  v_id := 'super_' || substr(md5(v_usuario_norm), 1, 12);
+
+  INSERT INTO public.super_admin_contas (id, usuario, nome, email, senha_hash, ativo)
+  VALUES (v_id, v_usuario_norm, v_nome_norm, v_email_norm, v_hash, TRUE)
+  ON CONFLICT (id) DO UPDATE SET
+    usuario = excluded.usuario,
+    nome = excluded.nome,
+    email = COALESCE(excluded.email, public.super_admin_contas.email),
+    senha_hash = excluded.senha_hash,
+    ativo = TRUE;
+
+  RETURN jsonb_build_object(
+    'id', v_id,
+    'usuario', v_usuario_norm,
+    'nome', v_nome_norm,
+    'email', v_email_norm,
+    'configurado', TRUE
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.configurar_super_admin(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+
+-- Validação interna de sessão do Super Admin
+CREATE OR REPLACE FUNCTION public._validar_sessao_super_admin(p_token TEXT)
+RETURNS public.super_admin_contas
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+BEGIN
+  IF coalesce(trim(p_token), '') = '' THEN
+    RAISE EXCEPTION 'Sessão Super Admin não informada.';
+  END IF;
+
+  DELETE FROM public.super_admin_sessoes WHERE expira_em <= now();
+
+  SELECT c.*
+    INTO v_conta
+    FROM public.super_admin_sessoes s
+    JOIN public.super_admin_contas c ON c.id = s.super_admin_id
+   WHERE s.token = trim(p_token)
+     AND s.expira_em > now()
+     AND c.ativo = TRUE
+   LIMIT 1;
+
+  IF v_conta.id IS NULL THEN
+    RAISE EXCEPTION 'Sessão Super Admin inválida ou expirada. Faça login novamente.';
+  END IF;
+
+  RETURN v_conta;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public._validar_sessao_super_admin(TEXT) FROM PUBLIC, anon, authenticated;
+
+-- Verifica se já existe Super Admin cadastrado (não expõe credenciais)
+CREATE OR REPLACE FUNCTION public.super_admin_status_configuracao()
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT jsonb_build_object(
+    'possuiSuperAdmin', EXISTS (SELECT 1 FROM public.super_admin_contas WHERE ativo = TRUE)
+  );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_status_configuracao() TO anon, authenticated;
+
+-- Login do Super Admin (usuário ou e-mail + senha)
+CREATE OR REPLACE FUNCTION public.super_admin_login(
+  p_usuario TEXT,
+  p_senha TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_ident TEXT := lower(trim(coalesce(p_usuario, '')));
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_token TEXT;
+  v_total INTEGER;
+BEGIN
+  SELECT count(*) INTO v_total FROM public.super_admin_contas WHERE ativo = TRUE;
+  IF v_total = 0 THEN
+    RAISE EXCEPTION 'Nenhuma conta Super Admin configurada no Supabase. Execute configurar_super_admin no SQL Editor.';
+  END IF;
+
+  SELECT *
+    INTO v_conta
+    FROM public.super_admin_contas
+   WHERE ativo = TRUE
+     AND (lower(usuario) = v_ident OR lower(coalesce(email, '')) = v_ident)
+   LIMIT 1;
+
+  IF v_conta.id IS NULL OR crypt(coalesce(p_senha, ''), v_conta.senha_hash) <> v_conta.senha_hash THEN
+    RAISE EXCEPTION 'Usuário ou senha do Super Admin incorretos.';
+  END IF;
+
+  v_token := encode(gen_random_bytes(32), 'hex');
+
+  INSERT INTO public.super_admin_sessoes (token, super_admin_id, expira_em)
+  VALUES (v_token, v_conta.id, now() + INTERVAL '24 hours');
+
+  UPDATE public.super_admin_contas
+     SET ultimo_acesso = now()
+   WHERE id = v_conta.id;
+
+  RETURN jsonb_build_object(
+    'token', v_token,
+    'superAdmin', jsonb_build_object(
+      'id', v_conta.id,
+      'usuario', v_conta.usuario,
+      'nome', v_conta.nome,
+      'email', v_conta.email,
+      'ultimoAcesso', to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI')
+    )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_login(TEXT, TEXT) TO anon, authenticated;
+
+-- Validar sessão ativa do Super Admin
+CREATE OR REPLACE FUNCTION public.super_admin_validar_sessao(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+  RETURN jsonb_build_object(
+    'valid', TRUE,
+    'superAdmin', jsonb_build_object(
+      'id', v_conta.id,
+      'usuario', v_conta.usuario,
+      'nome', v_conta.nome,
+      'email', v_conta.email,
+      'ultimoAcesso', CASE
+        WHEN v_conta.ultimo_acesso IS NOT NULL
+        THEN to_char(v_conta.ultimo_acesso AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI')
+        ELSE NULL
+      END
+    )
+  );
+EXCEPTION WHEN OTHERS THEN
+  RETURN jsonb_build_object('valid', FALSE);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_validar_sessao(TEXT) TO anon, authenticated;
+
+-- Logout do Super Admin
+CREATE OR REPLACE FUNCTION public.super_admin_logout(p_token TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM public.super_admin_sessoes WHERE token = trim(coalesce(p_token, ''));
+  RETURN TRUE;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_logout(TEXT) TO anon, authenticated;
+
+-- Alterar usuário, nome, e-mail ou senha do Super Admin autenticado
+DROP FUNCTION IF EXISTS public.super_admin_alterar_credenciais(TEXT, TEXT, TEXT, TEXT, TEXT);
+CREATE OR REPLACE FUNCTION public.super_admin_alterar_credenciais(
+  p_token TEXT,
+  p_senha_atual TEXT,
+  p_novo_usuario TEXT DEFAULT NULL,
+  p_nova_senha TEXT DEFAULT NULL,
+  p_novo_nome TEXT DEFAULT NULL,
+  p_novo_email TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_user_final TEXT;
+  v_nome_final TEXT;
+  v_email_final TEXT;
+  v_hash_final TEXT;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+
+  IF crypt(coalesce(p_senha_atual, ''), v_conta.senha_hash) <> v_conta.senha_hash THEN
+    RAISE EXCEPTION 'A senha atual informada está incorreta.';
+  END IF;
+
+  v_user_final := coalesce(nullif(lower(trim(coalesce(p_novo_usuario, ''))), ''), v_conta.usuario);
+  IF length(v_user_final) < 3 THEN
+    RAISE EXCEPTION 'O nome de usuário deve ter pelo menos 3 caracteres.';
+  END IF;
+
+  v_nome_final := coalesce(nullif(trim(coalesce(p_novo_nome, '')), ''), v_conta.nome);
+  v_email_final := CASE
+    WHEN p_novo_email IS NULL THEN v_conta.email
+    ELSE nullif(lower(trim(p_novo_email)), '')
+  END;
+
+  IF coalesce(p_nova_senha, '') <> '' THEN
+    IF length(p_nova_senha) < 6 THEN
+      RAISE EXCEPTION 'A nova senha deve ter pelo menos 6 caracteres.';
+    END IF;
+    v_hash_final := crypt(p_nova_senha, gen_salt('bf', 10));
+  ELSE
+    v_hash_final := v_conta.senha_hash;
+  END IF;
+
+  UPDATE public.super_admin_contas
+     SET usuario = v_user_final,
+         nome = v_nome_final,
+         email = v_email_final,
+         senha_hash = v_hash_final
+   WHERE id = v_conta.id
+   RETURNING * INTO v_conta;
+
+  RETURN jsonb_build_object(
+    'id', v_conta.id,
+    'usuario', v_conta.usuario,
+    'nome', v_conta.nome,
+    'email', v_conta.email
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_alterar_credenciais(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+-- Trigger automática de auditoria para acompanhar tudo que o síndico e a portaria fazem
+CREATE OR REPLACE FUNCTION public.trg_registrar_audit_log()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_actor_id TEXT := 'sistema';
+  v_actor_nome TEXT := 'Sistema / Administração';
+  v_actor_role TEXT := 'SISTEMA';
+  v_condo_id TEXT;
+  v_condo_nome TEXT;
+  v_acao TEXT;
+  v_entidade TEXT := upper(TG_TABLE_NAME);
+  v_detalhes TEXT;
+  v_resumo JSONB := NULL;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+BEGIN
+  IF v_uid IS NOT NULL THEN
+    SELECT u.id, u.nome, u.role
+      INTO v_actor_id, v_actor_nome, v_actor_role
+      FROM public.usuarios u
+     WHERE u.auth_user_id = v_uid
+     LIMIT 1;
+    IF v_actor_id IS NULL THEN
+      v_actor_id := v_uid::text;
+      v_actor_nome := coalesce(auth.jwt() ->> 'email', 'Usuário Autenticado');
+    END IF;
+  END IF;
+
+  IF TG_TABLE_NAME = 'condominios' THEN
+    v_condo_id := NEW.id;
+    v_condo_nome := NEW.nome;
+    IF TG_OP = 'INSERT' THEN
+      v_acao := 'CRIOU_CONDOMINIO';
+      v_detalhes := format('Condomínio "%s" cadastrado (código %s, plano %s).', NEW.nome, coalesce(NEW.codigo_acesso, '-'), NEW.plano);
+    ELSE
+      IF OLD.ativo IS DISTINCT FROM NEW.ativo THEN
+        v_acao := CASE WHEN NEW.ativo THEN 'ATIVOU_CONDOMINIO' ELSE 'SUSPENDEU_CONDOMINIO' END;
+        v_detalhes := format('Status do condomínio "%s" alterado para %s.', NEW.nome, CASE WHEN NEW.ativo THEN 'ATIVO' ELSE 'SUSPENSO' END);
+      ELSE
+        v_acao := 'ATUALIZOU_CONDOMINIO';
+        v_detalhes := format('Configurações/identidade visual de "%s" atualizadas (notificações: %s).', NEW.nome, NEW.notify_mode);
+      END IF;
+    END IF;
+    v_resumo := jsonb_build_object('plano', NEW.plano, 'ativo', NEW.ativo, 'notify_mode', NEW.notify_mode);
+
+  ELSIF TG_TABLE_NAME = 'blocos' THEN
+    v_condo_id := coalesce(NEW.condominium_id, OLD.condominium_id);
+    IF TG_OP = 'INSERT' THEN
+      v_acao := 'CRIOU_BLOCO';
+      v_detalhes := format('Cadastrou o bloco "%s".', NEW.nome);
+    ELSE
+      v_acao := 'EXCLUIU_BLOCO';
+      v_detalhes := format('Removeu o bloco "%s".', OLD.nome);
+    END IF;
+
+  ELSIF TG_TABLE_NAME = 'apartamentos' THEN
+    v_condo_id := coalesce(NEW.condominium_id, OLD.condominium_id);
+    IF TG_OP = 'INSERT' THEN
+      v_acao := 'CRIOU_APARTAMENTO';
+      v_detalhes := format('Cadastrou o Apto %s (%s).', NEW.numero, coalesce(NEW.bloco_nome, 'Geral'));
+    ELSE
+      v_acao := 'EXCLUIU_APARTAMENTO';
+      v_detalhes := format('Removeu o Apto %s (%s).', OLD.numero, coalesce(OLD.bloco_nome, 'Geral'));
+    END IF;
+
+  ELSIF TG_TABLE_NAME = 'usuarios' THEN
+    v_condo_id := coalesce(NEW.condominium_id, OLD.condominium_id);
+    IF TG_OP = 'INSERT' THEN
+      v_acao := 'CADASTROU_USUARIO';
+      v_detalhes := format('Cadastrou %s (%s) — status %s.', NEW.nome, NEW.role, NEW.status);
+    ELSIF TG_OP = 'UPDATE' THEN
+      -- Ignora vinculação automática silenciosa do auth_user_id sem mudança funcional
+      IF OLD.status = NEW.status AND OLD.role = NEW.role AND OLD.nome = NEW.nome AND OLD.telefone = NEW.telefone AND OLD.apartamento_id IS NOT DISTINCT FROM NEW.apartamento_id THEN
+        RETURN COALESCE(NEW, OLD);
+      END IF;
+      IF OLD.status IS DISTINCT FROM NEW.status THEN
+        v_acao := CASE WHEN NEW.status = 'INATIVO' THEN 'DESLIGOU_USUARIO' ELSE 'ATIVOU_USUARIO' END;
+        v_detalhes := format(
+          '%s %s (%s)%s.',
+          CASE WHEN NEW.status = 'INATIVO' THEN 'Bloqueou/desligou' ELSE 'Liberou/reativou' END,
+          NEW.nome,
+          NEW.role,
+          CASE WHEN coalesce(NEW.motivo_desligamento, '') <> '' THEN ' — Motivo: ' || NEW.motivo_desligamento ELSE '' END
+        );
+      ELSE
+        v_acao := 'EDITOU_USUARIO';
+        v_detalhes := format('Atualizou dados de %s (%s).', NEW.nome, NEW.role);
+      END IF;
+    ELSE
+      v_acao := 'EXCLUIU_USUARIO';
+      v_detalhes := format('Removeu o usuário %s (%s).', OLD.nome, OLD.role);
+    END IF;
+
+  ELSIF TG_TABLE_NAME = 'entregas' THEN
+    v_condo_id := NEW.condominium_id;
+    IF TG_OP = 'INSERT' THEN
+      v_acao := 'REGISTROU_ENTREGA';
+      v_detalhes := format('Registrou encomenda %s para Apto %s (%s).', NEW.empresa_entrega, NEW.apartamento_numero, NEW.morador_principal_nome);
+    ELSIF OLD.status IS DISTINCT FROM NEW.status THEN
+      IF NEW.status = 'RETIRADA' THEN
+        v_acao := 'CONFIRMOU_RETIRADA';
+        v_detalhes := format('Retirada confirmada (%s • Apto %s) por %s.', NEW.empresa_entrega, NEW.apartamento_numero, coalesce(NEW.retirado_por_nome, 'Morador'));
+      ELSIF NEW.status = 'CANCELADA' THEN
+        v_acao := 'CANCELOU_ENTREGA';
+        v_detalhes := format('Cancelou entrega (%s • Apto %s).', NEW.empresa_entrega, NEW.apartamento_numero);
+      ELSE
+        RETURN NEW;
+      END IF;
+    ELSE
+      RETURN NEW;
+    END IF;
+
+  ELSIF TG_TABLE_NAME = 'backups_diarios' THEN
+    IF NEW.origem <> 'MANUAL' THEN
+      RETURN NEW;
+    END IF;
+    v_condo_id := NEW.condominium_id;
+    v_acao := 'EXECUTOU_BACKUP_MANUAL';
+    v_detalhes := format('Gerou backup manual do condomínio (ref. %s).', NEW.data_referencia);
+  ELSE
+    RETURN COALESCE(NEW, OLD);
+  END IF;
+
+  IF v_condo_nome IS NULL AND v_condo_id IS NOT NULL THEN
+    SELECT nome INTO v_condo_nome FROM public.condominios WHERE id = v_condo_id LIMIT 1;
+  END IF;
+
+  INSERT INTO public.audit_logs (
+    id, condominium_id, condominio_nome, acao, entidade,
+    usuario_id, usuario_nome, usuario_role, detalhes, dados_resumo, timestamp
+  ) VALUES (
+    'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+    coalesce(v_condo_id, 'plataforma'),
+    coalesce(v_condo_nome, v_condo_id),
+    v_acao,
+    v_entidade,
+    coalesce(v_actor_id, 'sistema'),
+    coalesce(v_actor_nome, 'Sistema'),
+    v_actor_role,
+    v_detalhes,
+    v_resumo,
+    v_now_ms
+  );
+
+  RETURN COALESCE(NEW, OLD);
+EXCEPTION
+  WHEN OTHERS THEN
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_audit_condominios ON public.condominios;
+CREATE TRIGGER trg_audit_condominios
+  AFTER INSERT OR UPDATE ON public.condominios
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+DROP TRIGGER IF EXISTS trg_audit_blocos ON public.blocos;
+CREATE TRIGGER trg_audit_blocos
+  AFTER INSERT OR DELETE ON public.blocos
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+DROP TRIGGER IF EXISTS trg_audit_apartamentos ON public.apartamentos;
+CREATE TRIGGER trg_audit_apartamentos
+  AFTER INSERT OR DELETE ON public.apartamentos
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+DROP TRIGGER IF EXISTS trg_audit_usuarios ON public.usuarios;
+CREATE TRIGGER trg_audit_usuarios
+  AFTER INSERT OR UPDATE OR DELETE ON public.usuarios
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+DROP TRIGGER IF EXISTS trg_audit_entregas ON public.entregas;
+CREATE TRIGGER trg_audit_entregas
+  AFTER INSERT OR UPDATE ON public.entregas
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+DROP TRIGGER IF EXISTS trg_audit_backups ON public.backups_diarios;
+CREATE TRIGGER trg_audit_backups
+  AFTER INSERT OR UPDATE ON public.backups_diarios
+  FOR EACH ROW EXECUTE FUNCTION public.trg_registrar_audit_log();
+
+-- Visão geral global do Super Admin (todos os condomínios, síndicos, usuários, entregas e logs)
+CREATE OR REPLACE FUNCTION public.super_admin_visao_geral(
+  p_token TEXT,
+  p_limit_logs INTEGER DEFAULT 250
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_condos JSONB;
+  v_usuarios JSONB;
+  v_entregas JSONB;
+  v_logs JSONB;
+  v_day_ms BIGINT := 86400000;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+
+  SELECT coalesce(jsonb_agg(row_json ORDER BY nome), '[]'::jsonb)
+    INTO v_condos
+    FROM (
+      SELECT
+        c.nome,
+        jsonb_build_object(
+          'id', c.id,
+          'nome', c.nome,
+          'endereco', c.endereco,
+          'possuiBlocos', c.possui_blocos,
+          'notifyMode', c.notify_mode,
+          'criadoEm', c.criado_em,
+          'logoUrl', coalesce(c.logo_url, ''),
+          'codigoAcesso', c.codigo_acesso,
+          'plano', c.plano,
+          'ativo', c.ativo,
+          'totalBlocos', (SELECT count(*) FROM public.blocos b WHERE b.condominium_id = c.id),
+          'totalApartamentos', (SELECT count(*) FROM public.apartamentos a WHERE a.condominium_id = c.id),
+          'totalMoradores', (SELECT count(*) FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'MORADOR'),
+          'totalPorteiros', (SELECT count(*) FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'PORTEIRO'),
+          'totalSindicos', (SELECT count(*) FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'ADMIN'),
+          'sindicoNome', (SELECT u.nome FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'ADMIN' ORDER BY u.criado_em ASC NULLS LAST LIMIT 1),
+          'sindicoEmail', (SELECT u.email FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'ADMIN' ORDER BY u.criado_em ASC NULLS LAST LIMIT 1),
+          'sindicoTelefone', (SELECT u.telefone FROM public.usuarios u WHERE u.condominium_id = c.id AND u.role = 'ADMIN' ORDER BY u.criado_em ASC NULLS LAST LIMIT 1),
+          'totalEntregas', (SELECT count(*) FROM public.entregas e WHERE e.condominium_id = c.id),
+          'aguardandoRetirada', (SELECT count(*) FROM public.entregas e WHERE e.condominium_id = c.id AND e.status = 'AGUARDANDO_RETIRADA'),
+          'paradasMais1Dia', (SELECT count(*) FROM public.entregas e WHERE e.condominium_id = c.id AND e.status = 'AGUARDANDO_RETIRADA' AND (v_now_ms - e.timestamp_chegada) >= v_day_ms),
+          'ultimoBackupData', (SELECT bkp.data_referencia FROM public.backups_diarios bkp WHERE bkp.condominium_id = c.id ORDER BY bkp.atualizado_em DESC LIMIT 1),
+          'ultimoBackupEm', (SELECT to_char(bkp.atualizado_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI') FROM public.backups_diarios bkp WHERE bkp.condominium_id = c.id ORDER BY bkp.atualizado_em DESC LIMIT 1)
+        ) AS row_json
+      FROM public.condominios c
+    ) sub;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(u) ORDER BY u.condominium_id, u.role, u.nome), '[]'::jsonb)
+    INTO v_usuarios
+    FROM public.usuarios u;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.timestamp_chegada DESC), '[]'::jsonb)
+    INTO v_entregas
+    FROM (
+      SELECT * FROM public.entregas ORDER BY timestamp_chegada DESC LIMIT 300
+    ) e;
+
+  SELECT coalesce(jsonb_agg(to_jsonb(l) ORDER BY l.timestamp DESC), '[]'::jsonb)
+    INTO v_logs
+    FROM (
+      SELECT * FROM public.audit_logs ORDER BY timestamp DESC LIMIT greatest(10, least(coalesce(p_limit_logs, 250), 1000))
+    ) l;
+
+  RETURN jsonb_build_object(
+    'condominios', v_condos,
+    'usuarios', v_usuarios,
+    'entregas', v_entregas,
+    'auditLogs', v_logs
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_visao_geral(TEXT, INTEGER) TO anon, authenticated;
+
+-- Ações administrativas do Super Admin sobre condomínios (criar, editar plano/código, suspender/ativar, backup)
+CREATE OR REPLACE FUNCTION public.super_admin_gerenciar_condominio(
+  p_token TEXT,
+  p_acao TEXT,
+  p_condominium_id TEXT DEFAULT NULL,
+  p_nome TEXT DEFAULT NULL,
+  p_endereco TEXT DEFAULT NULL,
+  p_codigo_acesso TEXT DEFAULT NULL,
+  p_plano TEXT DEFAULT NULL,
+  p_ativo BOOLEAN DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_acao TEXT := upper(trim(coalesce(p_acao, '')));
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+  v_today TEXT := to_char(current_date, 'YYYY-MM-DD');
+  v_condo public.condominios%ROWTYPE;
+  v_condo_id TEXT;
+  v_codigo TEXT;
+  v_plano TEXT;
+  v_snap JSONB;
+  v_data_ref TEXT;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+
+  IF v_acao = 'CRIAR' THEN
+    IF trim(coalesce(p_nome, '')) = '' THEN
+      RAISE EXCEPTION 'Informe o nome do condomínio.';
+    END IF;
+    v_condo_id := 'condo_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 4);
+    v_codigo := upper(regexp_replace(coalesce(nullif(trim(p_codigo_acesso), ''), p_nome, 'CONDO'), '[^A-Za-z0-9]', '', 'g'));
+    v_codigo := substr(v_codigo, 1, 8);
+    IF length(v_codigo) < 3 THEN v_codigo := 'CONDO'; END IF;
+    IF EXISTS (SELECT 1 FROM public.condominios WHERE upper(codigo_acesso) = v_codigo) THEN
+      v_codigo := substr(v_codigo, 1, 6) || (100 + floor(random() * 899)::int)::text;
+    END IF;
+    v_plano := CASE WHEN upper(coalesce(p_plano, '')) IN ('BASICO', 'PRO', 'ENTERPRISE') THEN upper(p_plano) ELSE 'PRO' END;
+
+    INSERT INTO public.condominios (id, nome, endereco, possui_blocos, notify_mode, criado_em, logo_url, codigo_acesso, plano, ativo)
+    VALUES (
+      v_condo_id,
+      trim(p_nome),
+      coalesce(nullif(trim(p_endereco), ''), 'Portaria Digital & Gestão de Encomendas'),
+      TRUE,
+      'TODOS',
+      v_today,
+      '',
+      v_codigo,
+      v_plano,
+      TRUE
+    )
+    RETURNING * INTO v_condo;
+
+    INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+    VALUES (
+      'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+      v_condo.id,
+      v_condo.nome,
+      'SUPER_ADMIN_CRIOU_CONDOMINIO',
+      'CONDOMINIO',
+      v_conta.id,
+      v_conta.nome,
+      'SUPER_ADMIN',
+      format('Super Admin criou o condomínio "%s" (código %s, plano %s).', v_condo.nome, v_condo.codigo_acesso, v_condo.plano),
+      v_now_ms
+    );
+
+    RETURN to_jsonb(v_condo);
+
+  ELSIF v_acao = 'ATUALIZAR' THEN
+    SELECT * INTO v_condo FROM public.condominios WHERE id = p_condominium_id LIMIT 1;
+    IF v_condo.id IS NULL THEN
+      RAISE EXCEPTION 'Condomínio não encontrado.';
+    END IF;
+
+    v_plano := CASE WHEN upper(coalesce(p_plano, '')) IN ('BASICO', 'PRO', 'ENTERPRISE') THEN upper(p_plano) ELSE v_condo.plano END;
+    v_codigo := coalesce(nullif(upper(regexp_replace(coalesce(p_codigo_acesso, ''), '[^A-Za-z0-9]', '', 'g')), ''), v_condo.codigo_acesso);
+
+    UPDATE public.condominios
+       SET nome = coalesce(nullif(trim(p_nome), ''), nome),
+           endereco = coalesce(nullif(trim(p_endereco), ''), endereco),
+           codigo_acesso = v_codigo,
+           plano = v_plano,
+           ativo = coalesce(p_ativo, ativo)
+     WHERE id = v_condo.id
+     RETURNING * INTO v_condo;
+
+    INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+    VALUES (
+      'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+      v_condo.id,
+      v_condo.nome,
+      'SUPER_ADMIN_ATUALIZOU_CONDOMINIO',
+      'CONDOMINIO',
+      v_conta.id,
+      v_conta.nome,
+      'SUPER_ADMIN',
+      format('Super Admin atualizou "%s" (plano: %s, ativo: %s, código: %s).', v_condo.nome, v_condo.plano, CASE WHEN v_condo.ativo THEN 'SIM' ELSE 'NÃO' END, coalesce(v_condo.codigo_acesso, '-')),
+      v_now_ms
+    );
+
+    RETURN to_jsonb(v_condo);
+
+  ELSIF v_acao = 'TOGGLE_ATIVO' THEN
+    SELECT * INTO v_condo FROM public.condominios WHERE id = p_condominium_id LIMIT 1;
+    IF v_condo.id IS NULL THEN
+      RAISE EXCEPTION 'Condomínio não encontrado.';
+    END IF;
+
+    UPDATE public.condominios
+       SET ativo = NOT v_condo.ativo
+     WHERE id = v_condo.id
+     RETURNING * INTO v_condo;
+
+    INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+    VALUES (
+      'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+      v_condo.id,
+      v_condo.nome,
+      CASE WHEN v_condo.ativo THEN 'SUPER_ADMIN_ATIVOU_CONDOMINIO' ELSE 'SUPER_ADMIN_SUSPENDEU_CONDOMINIO' END,
+      'CONDOMINIO',
+      v_conta.id,
+      v_conta.nome,
+      'SUPER_ADMIN',
+      format('Super Admin %s o condomínio "%s".', CASE WHEN v_condo.ativo THEN 'ativou' ELSE 'suspendeu' END, v_condo.nome),
+      v_now_ms
+    );
+
+    RETURN to_jsonb(v_condo);
+
+  ELSIF v_acao = 'BACKUP' THEN
+    SELECT * INTO v_condo FROM public.condominios WHERE id = p_condominium_id LIMIT 1;
+    IF v_condo.id IS NULL THEN
+      RAISE EXCEPTION 'Condomínio não encontrado.';
+    END IF;
+
+    v_data_ref := to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD');
+    v_snap := public.gerar_snapshot_condominio(v_condo.id);
+
+    INSERT INTO public.backups_diarios (
+      id, condominium_id, data_referencia, criado_em, atualizado_em,
+      origem, criado_por_id, criado_por_nome, resumo, dados, tamanho_bytes
+    ) VALUES (
+      'bkp_' || v_condo.id || '_' || replace(v_data_ref, '-', ''),
+      v_condo.id, v_data_ref, now(), now(),
+      'MANUAL', v_conta.id, v_conta.nome || ' (Super Admin)',
+      v_snap->'resumo', v_snap->'dados', octet_length((v_snap->'dados')::text)
+    )
+    ON CONFLICT (condominium_id, data_referencia) DO UPDATE SET
+      atualizado_em = now(),
+      origem = 'MANUAL',
+      criado_por_id = excluded.criado_por_id,
+      criado_por_nome = excluded.criado_por_nome,
+      resumo = excluded.resumo,
+      dados = excluded.dados,
+      tamanho_bytes = excluded.tamanho_bytes;
+
+    INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+    VALUES (
+      'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+      v_condo.id,
+      v_condo.nome,
+      'SUPER_ADMIN_EXECUTOU_BACKUP',
+      'BACKUP',
+      v_conta.id,
+      v_conta.nome,
+      'SUPER_ADMIN',
+      format('Super Admin gerou backup manual para "%s".', v_condo.nome),
+      v_now_ms
+    );
+
+    RETURN jsonb_build_object('ok', TRUE, 'data_referencia', v_data_ref);
+  ELSE
+    RAISE EXCEPTION 'Ação inválida: %', v_acao;
+  END IF;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_gerenciar_condominio(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;
+
+-- Bloquear ou reativar qualquer usuário (inclusive síndicos) pelo Super Admin com revogação imediata de sessão
+CREATE OR REPLACE FUNCTION public.super_admin_alterar_status_usuario(
+  p_token TEXT,
+  p_usuario_id TEXT,
+  p_novo_status TEXT,
+  p_motivo TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_target public.usuarios%ROWTYPE;
+  v_status_norm TEXT;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+  v_now_br TEXT := to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI');
+  v_condo_nome TEXT;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+  v_status_norm := CASE WHEN upper(trim(coalesce(p_novo_status, ''))) = 'INATIVO' THEN 'INATIVO' ELSE 'ATIVO' END;
+
+  SELECT * INTO v_target FROM public.usuarios WHERE id = p_usuario_id LIMIT 1;
+  IF v_target.id IS NULL THEN
+    RAISE EXCEPTION 'Usuário não encontrado.';
+  END IF;
+
+  IF v_status_norm = 'INATIVO' THEN
+    UPDATE public.usuarios
+       SET status = 'INATIVO',
+           desligado_em = v_now_br,
+           motivo_desligamento = coalesce(nullif(trim(p_motivo), ''), 'Bloqueado pelo Super Admin'),
+           sessao_revogada_em = v_now_ms
+     WHERE id = v_target.id
+     RETURNING * INTO v_target;
+
+    IF v_target.auth_user_id IS NOT NULL THEN
+      BEGIN
+        DELETE FROM auth.refresh_tokens WHERE user_id::text = v_target.auth_user_id::text;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END;
+      BEGIN
+        DELETE FROM auth.sessions WHERE user_id = v_target.auth_user_id;
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END;
+    END IF;
+  ELSE
+    UPDATE public.usuarios
+       SET status = 'ATIVO',
+           desligado_em = NULL,
+           motivo_desligamento = NULL
+     WHERE id = v_target.id
+     RETURNING * INTO v_target;
+  END IF;
+
+  SELECT nome INTO v_condo_nome FROM public.condominios WHERE id = v_target.condominium_id LIMIT 1;
+
+  INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+  VALUES (
+    'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+    v_target.condominium_id,
+    coalesce(v_condo_nome, v_target.condominium_id),
+    CASE WHEN v_status_norm = 'INATIVO' THEN 'SUPER_ADMIN_BLOQUEOU_USUARIO' ELSE 'SUPER_ADMIN_ATIVOU_USUARIO' END,
+    'USUARIO',
+    v_conta.id,
+    v_conta.nome,
+    'SUPER_ADMIN',
+    format('Super Admin %s %s (%s).', CASE WHEN v_status_norm = 'INATIVO' THEN 'bloqueou' ELSE 'liberou' END, v_target.nome, v_target.role),
+    v_now_ms
+  );
+
+  RETURN to_jsonb(v_target);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_alterar_status_usuario(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+-- ============================================================================
+-- CONFIGURAÇÕES GLOBAIS DA PLATAFORMA & SEGURANÇA EXTRA DO SUPER ADMIN
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.platform_configuracoes (
+  id TEXT PRIMARY KEY DEFAULT 'global',
+  nome_plataforma TEXT NOT NULL DEFAULT 'Entrega Fácil Condomínio',
+  suporte_email TEXT NOT NULL DEFAULT '',
+  suporte_whatsapp TEXT NOT NULL DEFAULT '',
+  permitir_auto_cadastro_sindico BOOLEAN NOT NULL DEFAULT TRUE,
+  plano_padrao_novos_condos TEXT NOT NULL DEFAULT 'PRO',
+  horas_aviso_encomenda_parada INTEGER NOT NULL DEFAULT 24,
+  dias_retencao_auditoria INTEGER NOT NULL DEFAULT 180,
+  backup_automatico_global BOOLEAN NOT NULL DEFAULT TRUE,
+  aviso_global_ativo BOOLEAN NOT NULL DEFAULT FALSE,
+  aviso_global_mensagem TEXT NOT NULL DEFAULT '',
+  atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.platform_configuracoes ENABLE ROW LEVEL SECURITY;
+
+INSERT INTO public.platform_configuracoes (id)
+VALUES ('global')
+ON CONFLICT (id) DO NOTHING;
+
+-- Leitura pública segura apenas de parâmetros operacionais não sensíveis
+CREATE OR REPLACE FUNCTION public.obter_configuracoes_publicas_plataforma()
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT jsonb_build_object(
+    'nomePlataforma', c.nome_plataforma,
+    'suporteEmail', c.suporte_email,
+    'suporteWhatsapp', c.suporte_whatsapp,
+    'permitirAutoCadastroSindico', c.permitir_auto_cadastro_sindico,
+    'planoPadraoNovosCondos', c.plano_padrao_novos_condos,
+    'horasAvisoEncomendaParada', c.horas_aviso_encomenda_parada,
+    'diasRetencaoAuditoria', c.dias_retencao_auditoria,
+    'backupAutomaticoGlobal', c.backup_automatico_global,
+    'avisoGlobalAtivo', c.aviso_global_ativo,
+    'avisoGlobalMensagem', c.aviso_global_mensagem,
+    'atualizadoEm', to_char(c.atualizado_em AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY HH24:MI')
+  )
+  FROM public.platform_configuracoes c
+  WHERE c.id = 'global'
+  LIMIT 1;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.obter_configuracoes_publicas_plataforma() TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.super_admin_obter_configuracoes(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+  RETURN public.obter_configuracoes_publicas_plataforma();
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_obter_configuracoes(TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.super_admin_salvar_configuracoes(
+  p_token TEXT,
+  p_config JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+  v_plano TEXT;
+  v_horas INTEGER;
+  v_dias INTEGER;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+
+  v_plano := upper(coalesce(p_config->>'planoPadraoNovosCondos', 'PRO'));
+  IF v_plano NOT IN ('BASICO', 'PRO', 'ENTERPRISE') THEN
+    v_plano := 'PRO';
+  END IF;
+
+  v_horas := greatest(1, least(coalesce((p_config->>'horasAvisoEncomendaParada')::integer, 24), 720));
+  v_dias := greatest(7, least(coalesce((p_config->>'diasRetencaoAuditoria')::integer, 180), 3650));
+
+  INSERT INTO public.platform_configuracoes (id) VALUES ('global') ON CONFLICT (id) DO NOTHING;
+
+  UPDATE public.platform_configuracoes
+     SET nome_plataforma = coalesce(nullif(trim(p_config->>'nomePlataforma'), ''), nome_plataforma),
+         suporte_email = coalesce(trim(p_config->>'suporteEmail'), suporte_email),
+         suporte_whatsapp = coalesce(trim(p_config->>'suporteWhatsapp'), suporte_whatsapp),
+         permitir_auto_cadastro_sindico = coalesce((p_config->>'permitirAutoCadastroSindico')::boolean, permitir_auto_cadastro_sindico),
+         plano_padrao_novos_condos = v_plano,
+         horas_aviso_encomenda_parada = v_horas,
+         dias_retencao_auditoria = v_dias,
+         backup_automatico_global = coalesce((p_config->>'backupAutomaticoGlobal')::boolean, backup_automatico_global),
+         aviso_global_ativo = coalesce((p_config->>'avisoGlobalAtivo')::boolean, aviso_global_ativo),
+         aviso_global_mensagem = coalesce(trim(p_config->>'avisoGlobalMensagem'), aviso_global_mensagem),
+         atualizado_em = now()
+   WHERE id = 'global';
+
+  INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+  VALUES (
+    'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+    'plataforma', 'Plataforma Global', 'SUPER_ADMIN_ATUALIZOU_CONFIGURACOES', 'CONFIGURACAO',
+    v_conta.id, v_conta.nome, 'SUPER_ADMIN',
+    format('Super Admin atualizou configurações globais (aviso parada: %sh, auto-cadastro síndico: %s, aviso global: %s).',
+      v_horas,
+      CASE WHEN coalesce((p_config->>'permitirAutoCadastroSindico')::boolean, TRUE) THEN 'SIM' ELSE 'NÃO' END,
+      CASE WHEN coalesce((p_config->>'avisoGlobalAtivo')::boolean, FALSE) THEN 'ATIVO' ELSE 'INATIVO' END
+    ),
+    v_now_ms
+  );
+
+  RETURN public.obter_configuracoes_publicas_plataforma();
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_salvar_configuracoes(TEXT, JSONB) TO anon, authenticated;
+
+-- Encerrar todas as outras sessões ativas do Super Admin mantendo apenas a sessão atual
+CREATE OR REPLACE FUNCTION public.super_admin_encerrar_outras_sessoes(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_removidas INTEGER := 0;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+
+  DELETE FROM public.super_admin_sessoes
+   WHERE super_admin_id = v_conta.id
+     AND token <> trim(p_token);
+  GET DIAGNOSTICS v_removidas = ROW_COUNT;
+
+  RETURN jsonb_build_object('ok', TRUE, 'sessoesEncerradas', v_removidas);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_encerrar_outras_sessoes(TEXT) TO anon, authenticated;
+
+-- Executar backup diário imediato para TODOS os condomínios da plataforma
+CREATE OR REPLACE FUNCTION public.super_admin_executar_backup_global(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_condos INTEGER := 0;
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+  v_condos := public.executar_backup_diario_todos();
+
+  INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+  VALUES (
+    'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+    'plataforma', 'Plataforma Global', 'SUPER_ADMIN_EXECUTOU_BACKUP_GLOBAL', 'BACKUP',
+    v_conta.id, v_conta.nome, 'SUPER_ADMIN',
+    format('Super Admin executou backup global imediato em %s condomínio(s).', v_condos),
+    v_now_ms
+  );
+
+  RETURN jsonb_build_object('ok', TRUE, 'condominiosProcessados', v_condos);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_executar_backup_global(TEXT) TO anon, authenticated;
+
+-- Limpar logs de auditoria mais antigos que N dias
+CREATE OR REPLACE FUNCTION public.super_admin_limpar_logs_antigos(
+  p_token TEXT,
+  p_dias INTEGER DEFAULT 180
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_conta public.super_admin_contas%ROWTYPE;
+  v_dias_norm INTEGER := greatest(7, least(coalesce(p_dias, 180), 3650));
+  v_now_ms BIGINT := floor(extract(epoch FROM clock_timestamp()) * 1000);
+  v_cutoff_ms BIGINT;
+  v_removidos INTEGER := 0;
+BEGIN
+  v_conta := public._validar_sessao_super_admin(p_token);
+  v_cutoff_ms := v_now_ms - (v_dias_norm::bigint * 86400000);
+
+  DELETE FROM public.audit_logs WHERE timestamp < v_cutoff_ms;
+  GET DIAGNOSTICS v_removidos = ROW_COUNT;
+
+  INSERT INTO public.audit_logs (id, condominium_id, condominio_nome, acao, entidade, usuario_id, usuario_nome, usuario_role, detalhes, timestamp)
+  VALUES (
+    'aud_' || v_now_ms::text || '_' || substr(md5(random()::text), 1, 6),
+    'plataforma', 'Plataforma Global', 'SUPER_ADMIN_LIMPOU_AUDITORIA', 'CONFIGURACAO',
+    v_conta.id, v_conta.nome, 'SUPER_ADMIN',
+    format('Super Admin removeu %s registro(s) de auditoria anteriores a %s dias.', v_removidos, v_dias_norm),
+    v_now_ms
+  );
+
+  RETURN jsonb_build_object('ok', TRUE, 'registrosRemovidos', v_removidos);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.super_admin_limpar_logs_antigos(TEXT, INTEGER) TO anon, authenticated;

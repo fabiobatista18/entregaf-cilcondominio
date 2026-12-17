@@ -6,9 +6,16 @@ import {
   salvarNotificacaoPush,
   triggerPushEvent,
 } from './firebase';
+import { getCachedPlatformSettings } from './superAdminService';
 
 export const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION_TOASTED_KEY = 'entregueiai_toasted_overdue_ids';
+
+export function getConfiguredOverdueThresholdMs(): number {
+  const horas = Number(getCachedPlatformSettings().horasAvisoEncomendaParada || 24);
+  const clamped = Math.max(1, Math.min(720, Number.isFinite(horas) ? horas : 24));
+  return clamped * 60 * 60 * 1000;
+}
 
 export function isEntregaParadaMaisDeUmDia(
   entrega: Pick<Entrega, 'status' | 'timestampChegada'>,
@@ -16,7 +23,7 @@ export function isEntregaParadaMaisDeUmDia(
 ): boolean {
   if (entrega.status !== 'AGUARDANDO_RETIRADA') return false;
   if (!Number.isFinite(entrega.timestampChegada)) return false;
-  return nowMs - entrega.timestampChegada >= ONE_DAY_MS;
+  return nowMs - entrega.timestampChegada >= getConfiguredOverdueThresholdMs();
 }
 
 export function getDiasParada(

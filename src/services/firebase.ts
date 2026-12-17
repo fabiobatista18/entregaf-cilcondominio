@@ -44,6 +44,7 @@ import {
   mapRegistroMotoristaFromDb,
   mapRegistroMotoristaToDb,
 } from './supabase';
+import { recordLocalAuditLog } from './superAdminService';
 
 export { isSupabaseConfigured };
 
@@ -648,6 +649,14 @@ export async function updateCondominio(data: Partial<Condominio>): Promise<Condo
     }
   }
 
+  recordLocalAuditLog({
+    condominiumId: updated.id,
+    condominioNome: updated.nome,
+    acao: 'ATUALIZOU_CONDOMINIO',
+    entidade: 'CONDOMINIO',
+    detalhes: `Dados/configurações do condomínio "${updated.nome}" atualizados (código ${updated.codigoAcesso || '-'}).`,
+  });
+
   window.dispatchEvent(new CustomEvent('condominio-updated', { detail: updated }));
   return updated;
 }
@@ -704,6 +713,13 @@ export async function addBloco(nome: string, targetCondoId?: string): Promise<Bl
     }
   }
 
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'CRIOU_BLOCO',
+    entidade: 'BLOCO',
+    detalhes: `Bloco "${novo.nome}" criado na estrutura do condomínio.`,
+  });
+
   return novo;
 }
 
@@ -712,6 +728,7 @@ export async function deleteBloco(id: string): Promise<void> {
   const blocos = getLocal<Bloco[]>(STORAGE_KEY_BLOCOS, INITIAL_BLOCOS).filter(
     (b) => b.condominiumId === condoId
   );
+  const removedBloco = blocos.find((b) => b.id === id);
   setLocalForCondo(
     STORAGE_KEY_BLOCOS,
     INITIAL_BLOCOS,
@@ -731,6 +748,13 @@ export async function deleteBloco(id: string): Promise<void> {
       console.warn('Erro ao excluir bloco no Supabase:', err);
     }
   }
+
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'EXCLUIU_BLOCO',
+    entidade: 'BLOCO',
+    detalhes: `Bloco "${removedBloco?.nome || id}" removido da estrutura.`,
+  });
 }
 
 export async function getApartamentos(): Promise<Apartamento[]> {
@@ -790,6 +814,13 @@ export async function addApartamento(
     }
   }
 
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'CRIOU_APARTAMENTO',
+    entidade: 'APARTAMENTO',
+    detalhes: `Unidade Apto ${novo.numero}${novo.blocoNome ? ` (${novo.blocoNome})` : ''} cadastrada.`,
+  });
+
   return novo;
 }
 
@@ -798,6 +829,7 @@ export async function deleteApartamento(id: string): Promise<void> {
   const aptos = getLocal<Apartamento[]>(STORAGE_KEY_APTOS, INITIAL_APTOS).filter(
     (a) => a.condominiumId === condoId
   );
+  const removedApto = aptos.find((a) => a.id === id);
   setLocalForCondo(
     STORAGE_KEY_APTOS,
     INITIAL_APTOS,
@@ -817,6 +849,13 @@ export async function deleteApartamento(id: string): Promise<void> {
       console.warn('Erro ao excluir apartamento no Supabase:', err);
     }
   }
+
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'EXCLUIU_APARTAMENTO',
+    entidade: 'APARTAMENTO',
+    detalhes: `Unidade Apto ${removedApto?.numero || id} removida.`,
+  });
 }
 
 export interface BuscaApartamentoBancoResult {
@@ -1117,6 +1156,13 @@ export async function addUsuario(
     }
   }
 
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'CADASTROU_USUARIO',
+    entidade: 'USUARIO',
+    detalhes: `Cadastrou ${novo.nome} (${novo.role}) - ${novo.email}.`,
+  });
+
   return novo;
 }
 
@@ -1144,6 +1190,13 @@ export async function updateUsuario(id: string, data: Partial<User>): Promise<Us
       console.warn('Erro ao atualizar usuário no Supabase:', err);
     }
   }
+
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'ATUALIZOU_USUARIO',
+    entidade: 'USUARIO',
+    detalhes: `Atualizou dados de ${users[index].nome} (${users[index].role}).`,
+  });
 
   return users[index];
 }
@@ -1182,6 +1235,12 @@ export async function toggleUsuarioStatus(id: string, motivo?: string): Promise<
         const idx = users.findIndex((u) => u.id === id);
         if (idx >= 0) users[idx] = mapped;
         setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
+        recordLocalAuditLog({
+          condominiumId: condoId,
+          acao: nextStatus === 'INATIVO' ? 'DESLIGOU_USUARIO' : 'REATIVOU_USUARIO',
+          entidade: 'USUARIO',
+          detalhes: `${nextStatus === 'INATIVO' ? 'Desligou/bloqueou' : 'Reativou'} ${mapped.nome} (${mapped.role})${motivo?.trim() ? ` - Motivo: ${motivo.trim()}` : ''}.`,
+        });
         return mapped;
       }
 
@@ -1214,6 +1273,13 @@ export async function toggleUsuarioStatus(id: string, motivo?: string): Promise<
     user.motivoDesligamento = undefined;
   }
   setLocalForCondo(STORAGE_KEY_USERS, INITIAL_USERS, condoId, users);
+
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: nextStatus === 'INATIVO' ? 'DESLIGOU_USUARIO' : 'REATIVOU_USUARIO',
+    entidade: 'USUARIO',
+    detalhes: `${nextStatus === 'INATIVO' ? 'Desligou/bloqueou' : 'Reativou'} ${user.nome} (${user.role})${motivo?.trim() ? ` - Motivo: ${motivo.trim()}` : ''}.`,
+  });
 
   return user;
 }
@@ -1422,6 +1488,16 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
     triggerPushEvent(notif);
   }
 
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'REGISTROU_ENTREGA',
+    entidade: 'ENTREGA',
+    usuarioId: input.registradoPor.id,
+    usuarioNome: input.registradoPor.nome,
+    usuarioRole: input.registradoPor.role,
+    detalhes: `Registrou ${novaEntrega.empresaEntrega} para Apto ${novaEntrega.apartamentoNumero} (${novaEntrega.moradorPrincipalNome}).`,
+  });
+
   return novaEntrega;
 }
 
@@ -1534,6 +1610,15 @@ export async function confirmarRetirada(
     }
   }
 
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'CONFIRMOU_RETIRADA',
+    entidade: 'ENTREGA',
+    usuarioId: usuario.id,
+    usuarioNome: usuario.nome,
+    detalhes: `Retirada assinada de ${updated.empresaEntrega} (Apto ${updated.apartamentoNumero}) por ${usuario.nome}.`,
+  });
+
   return updated;
 }
 
@@ -1581,6 +1666,15 @@ export async function cancelarEntrega(entregaId: string, usuario: { id: string; 
       console.warn('Erro ao cancelar entrega no Supabase:', err);
     }
   }
+
+  recordLocalAuditLog({
+    condominiumId: condoId,
+    acao: 'CANCELOU_ENTREGA',
+    entidade: 'ENTREGA',
+    usuarioId: usuario.id,
+    usuarioNome: usuario.nome,
+    detalhes: `Cancelou entrega de ${updated.empresaEntrega} (Apto ${updated.apartamentoNumero}).`,
+  });
 
   return updated;
 }
