@@ -1409,7 +1409,7 @@ export async function registrarNovaEntrega(input: NovaEntregaInput): Promise<Ent
     finalFotoUrl = await compressImageBase64(finalFotoUrl, 900, 0.8);
   }
 
-  const entregaId = `ent_${Date.now()}`;
+  const entregaId = `ent_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const novaEntrega: Entrega = {
     id: entregaId,
     condominiumId: condoId,
@@ -1862,7 +1862,7 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
   let finalAptoId = data.apartamentoId;
 
   if (data.role === 'ADMIN' && data.condominioNome?.trim()) {
-    const newCondoId = `condo_${Date.now()}`;
+    const newCondoId = `condo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newCondo: Condominio = {
       id: newCondoId,
       nome: data.condominioNome.trim(),
@@ -1920,7 +1920,7 @@ export async function registerUser(data: RegisterData): Promise<RegisterResult> 
 
   const isPorteiroSelfSignup = data.role === 'PORTEIRO';
   const newUser: User = {
-    id: `user_${Date.now()}`,
+    id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     nome: data.nome.trim(),
     email: emailNorm,
     telefone: data.telefone.trim(),

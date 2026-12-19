@@ -518,6 +518,7 @@ export async function restoreDailyBackup(
   }
 
   // 1. Se existir cópia na nuvem, usa a transação SQL segura no banco
+  let cloudRestoreError: string | null = null;
   if (isSupabaseConfigured() && supabase && record.cloudId) {
     const { data, error } = await supabase.rpc('restaurar_backup_condominio', {
       p_backup_id: record.cloudId,
@@ -526,6 +527,9 @@ export async function restoreDailyBackup(
       window.dispatchEvent(new Event('storage-updated'));
       window.dispatchEvent(new Event('condominio-updated'));
       return { restoredDate: record.dataReferencia };
+    }
+    if (error) {
+      cloudRestoreError = error.message || 'Falha ao restaurar backup na nuvem.';
     }
   }
 
@@ -536,7 +540,7 @@ export async function restoreDailyBackup(
     dados = locals.find((l) => l.dataReferencia === record.dataReferencia)?.dados;
   }
   if (!dados) {
-    throw new Error('Dados do backup não encontrados para restauração.');
+    throw new Error(cloudRestoreError || 'Dados do backup não encontrados para restauração.');
   }
 
   await restoreDadosPayload(dados, currentUser.condominiumId);

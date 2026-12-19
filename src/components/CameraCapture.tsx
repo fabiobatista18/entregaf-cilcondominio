@@ -25,15 +25,22 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
   const [isLoadingCamera, setIsLoadingCamera] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopActiveStream = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setStream(null);
+  };
 
   // Iniciar câmera do dispositivo
   const startCamera = async () => {
     setIsLoadingCamera(true);
     setCameraError(null);
     try {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      stopActiveStream();
       const constraints: MediaStreamConstraints = {
         video: {
           facingMode: facingMode,
@@ -43,6 +50,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
         audio: false,
       };
       const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+      streamRef.current = mediaStream;
       setStream(mediaStream);
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
@@ -60,9 +68,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       startCamera();
     }
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      stopActiveStream();
     };
   }, [facingMode]);
 
@@ -78,10 +84,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
       setPhotoPreview(dataUrl);
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-        setStream(null);
-      }
+      stopActiveStream();
     }
   };
 
@@ -98,10 +101,7 @@ export const CameraCapture: React.FC<CameraCaptureProps> = ({
       reader.onload = (event) => {
         if (event.target?.result) {
           setPhotoPreview(event.target.result as string);
-          if (stream) {
-            stream.getTracks().forEach((t) => t.stop());
-            setStream(null);
-          }
+          stopActiveStream();
         }
       };
       reader.readAsDataURL(file);

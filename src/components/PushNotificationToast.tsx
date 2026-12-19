@@ -15,7 +15,12 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
   const [notification, setNotification] = useState<PushNotification | null>(null);
 
   useEffect(() => {
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+
     const unsubscribe = onPushNotificationReceived((notif) => {
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
+      }
       setNotification(notif);
 
       // Reproduzir áudio suave de notificação se permitido
@@ -37,14 +42,18 @@ export const PushNotificationToast: React.FC<PushNotificationToastProps> = ({
       }
 
       // Desaparecer automaticamente após 10 segundos
-      const timer = setTimeout(() => {
+      dismissTimer = setTimeout(() => {
         setNotification((prev) => (prev?.id === notif.id ? null : prev));
+        dismissTimer = null;
       }, 10000);
-
-      return () => clearTimeout(timer);
     });
 
-    return unsubscribe;
+    return () => {
+      if (dismissTimer) {
+        clearTimeout(dismissTimer);
+      }
+      unsubscribe();
+    };
   }, [currentUserId]);
 
   if (!notification) return null;
