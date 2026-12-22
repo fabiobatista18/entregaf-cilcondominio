@@ -174,6 +174,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   const [porteiroDesligarAlvo, setPorteiroDesligarAlvo] = useState<User | null>(null);
   const [motivoDesligamento, setMotivoDesligamento] = useState('Desligamento / Encerramento de acesso');
   const [isAlterandoStatus, setIsAlterandoStatus] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   // Filtros de busca
   const [filtroTexto, setFiltroTexto] = useState('');
@@ -455,16 +456,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
   };
 
   const handleToggleStatus = async (id: string, motivo?: string) => {
-    await toggleUsuarioStatus(id, motivo);
-    await loadAll();
+    setActionError('');
+    try {
+      await toggleUsuarioStatus(id, motivo);
+      await loadAll();
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Não foi possível alterar o status do usuário.'
+      );
+    }
   };
 
   const handleConfirmarDesligamento = async () => {
     if (!porteiroDesligarAlvo) return;
+    setActionError('');
     setIsAlterandoStatus(true);
     try {
-      await handleToggleStatus(porteiroDesligarAlvo.id, motivoDesligamento);
+      await toggleUsuarioStatus(porteiroDesligarAlvo.id, motivoDesligamento);
       setPorteiroDesligarAlvo(null);
+      await loadAll();
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Não foi possível desligar o porteiro. Tente novamente.'
+      );
     } finally {
       setIsAlterandoStatus(false);
     }
@@ -472,8 +486,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
 
   const handleUpdateNotifyMode = async (mode: 'TODOS' | 'PRINCIPAL') => {
     if (!condominio) return;
-    await updateCondominio({ notifyMode: mode });
-    await loadAll();
+    setActionError('');
+    try {
+      await updateCondominio({ notifyMode: mode });
+      await loadAll();
+    } catch (err: unknown) {
+      setActionError(
+        err instanceof Error ? err.message : 'Não foi possível atualizar o modo de notificação.'
+      );
+    }
   };
 
   // Sincronizar campos de edição com o condomínio carregado
@@ -620,6 +641,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser }) =
 
       {/* Conteúdo */}
       <main className="max-w-6xl mx-auto px-4 pt-6">
+        {actionError && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800 flex items-center justify-between gap-3">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              className="p-1 text-rose-600 hover:bg-rose-100 rounded-lg cursor-pointer shrink-0"
+              title="Fechar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {/* ==================================================== */}
         {/* ABA: DASHBOARD GERAL */}
         {/* ==================================================== */}

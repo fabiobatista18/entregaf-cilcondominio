@@ -38,8 +38,13 @@ export function getTempoParadaLabel(
   entrega: Pick<Entrega, 'status' | 'timestampChegada'>,
   nowMs: number = Date.now()
 ): string {
-  const dias = getDiasParada(entrega, nowMs);
-  if (dias <= 0) return '';
+  if (!isEntregaParadaMaisDeUmDia(entrega, nowMs)) return '';
+  const elapsedMs = nowMs - entrega.timestampChegada;
+  if (elapsedMs < ONE_DAY_MS) {
+    const horas = Math.max(1, Math.floor(elapsedMs / (60 * 60 * 1000)));
+    return `Parada há ${horas}h`;
+  }
+  const dias = Math.max(1, Math.floor(elapsedMs / ONE_DAY_MS));
   return dias === 1 ? 'Parada há 1 dia' : `Parada há ${dias} dias`;
 }
 

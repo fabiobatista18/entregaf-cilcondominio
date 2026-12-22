@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Plus, 
   Search, 
@@ -118,6 +118,8 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
   const [assinaturaRetirada, setAssinaturaRetirada] = useState<string | null>(null);
   const [nomeRetirante, setNomeRetirante] = useState<string>('');
   const [isConfirmingRetirada, setIsConfirmingRetirada] = useState(false);
+  const [retiradaError, setRetiradaError] = useState('');
+  const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Modal para consultar assinatura já salva no banco de dados
   const [entregaAssinaturaConsulta, setEntregaAssinaturaConsulta] = useState<Entrega | null>(null);
@@ -157,7 +159,12 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     loadData();
     const handleStorageUpdate = () => loadData();
     window.addEventListener('storage-updated', handleStorageUpdate);
-    return () => window.removeEventListener('storage-updated', handleStorageUpdate);
+    return () => {
+      window.removeEventListener('storage-updated', handleStorageUpdate);
+      if (autoCloseTimerRef.current) {
+        clearTimeout(autoCloseTimerRef.current);
+      }
+    };
   }, []);
 
   // Moradores vinculados ao apartamento selecionado
@@ -219,6 +226,10 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
 
   // Abrir wizard resetando campos e atualizando moradores do banco
   const handleOpenWizard = () => {
+    if (autoCloseTimerRef.current) {
+      clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
     setSelectedApartamento(null);
     setSelectedEmpresa('');
     setCustomEmpresa('');
@@ -346,9 +357,13 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
       await loadData();
 
       if (whatsappRecipients.length === 0) {
-        setTimeout(() => {
+        if (autoCloseTimerRef.current) {
+          clearTimeout(autoCloseTimerRef.current);
+        }
+        autoCloseTimerRef.current = setTimeout(() => {
           setIsWizardOpen(false);
           setSubmitSuccess(false);
+          autoCloseTimerRef.current = null;
         }, 1600);
       }
     } catch (err) {
@@ -365,12 +380,14 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
     setEntregaParaRetirada(entrega);
     setNomeRetirante(entrega.moradorPrincipalNome || '');
     setAssinaturaRetirada(null);
+    setRetiradaError('');
   };
 
   // Confirmação de retirada no balcão com assinatura salva no banco
   const handleConfirmarRetiradaBalcao = async () => {
     if (!entregaParaRetirada || !assinaturaRetirada || isConfirmingRetirada) return;
     setIsConfirmingRetirada(true);
+    setRetiradaError('');
     try {
       const retiranteFinal = nomeRetirante.trim()
         ? `${nomeRetirante.trim()} (Portaria: ${currentUser.nome})`
@@ -390,6 +407,9 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
       await loadData();
     } catch (err) {
       console.error('Erro ao marcar retirada:', err);
+      setRetiradaError(
+        err instanceof Error ? err.message : 'Não foi possível salvar a retirada. Tente novamente.'
+      );
     } finally {
       setIsConfirmingRetirada(false);
     }
@@ -1316,6 +1336,13 @@ export const PortariaView: React.FC<PortariaViewProps> = ({ currentUser, onOpenD
               <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
                 Peça ao condômino para assinar no quadro acima para confirmar a retirada e encerrar automaticamente os avisos pendentes.
               </p>
+            )}
+
+            {retiradaError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{retiradaError}</span>
+              </div>
             )}
 
             <div className="flex gap-2.5 pt-1">

@@ -632,9 +632,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               type="button"
               onClick={onLogout}
               className="px-3 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900 border border-rose-800/70 text-xs font-bold text-rose-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Sair do Super Admin"
             >
               <LogOut className="w-3.5 h-3.5 text-rose-300" />
-              <span>Sair do Super Admin</span>
+              <span className="sm:hidden">Sair</span>
+              <span className="hidden sm:inline">Sair do Super Admin</span>
             </button>
           </div>
         </div>

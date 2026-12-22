@@ -49,7 +49,10 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
   const [isConfirming, setIsConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState('');
   const [activeTab, setActiveTab] = useState<'DISPONIVEIS' | 'HISTORICO'>('DISPONIVEIS');
-  const [pushPermissionActive, setPushPermissionActive] = useState(true);
+  const [pushStatus] = useState<'granted' | 'default' | 'denied' | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
 
   const loadData = async () => {
     try {
@@ -168,14 +171,36 @@ export const MoradorView: React.FC<MoradorViewProps> = ({
             </div>
           </div>
 
-          {/* Banner de Notificação Push Ativa */}
-          <div className="mt-3 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 flex items-center justify-between text-xs text-emerald-800">
+          {/* Banner de Notificação Push */}
+          <div
+            className={`mt-3 border rounded-xl p-2.5 flex items-center justify-between text-xs ${
+              pushStatus === 'denied'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-              <span>Notificações push ativadas neste aparelho</span>
+              <div
+                className={`w-2 h-2 rounded-full ${
+                  pushStatus === 'denied' ? 'bg-amber-500' : 'bg-emerald-500 animate-ping'
+                }`}
+              />
+              <span>
+                {pushStatus === 'granted'
+                  ? 'Notificações push ativadas neste aparelho'
+                  : pushStatus === 'denied'
+                  ? 'Notificações bloqueadas no navegador — avisos seguem dentro do app'
+                  : 'Avisos de encomendas ativos dentro do aplicativo'}
+              </span>
             </div>
-            <span className="text-[10px] bg-emerald-100 font-bold px-2 py-0.5 rounded-md text-emerald-700">
-              Conectado
+            <span
+              className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                pushStatus === 'denied'
+                  ? 'bg-amber-100 text-amber-800'
+                  : 'bg-emerald-100 text-emerald-700'
+              }`}
+            >
+              {pushStatus === 'denied' ? 'Só no app' : 'Conectado'}
             </span>
           </div>
 
